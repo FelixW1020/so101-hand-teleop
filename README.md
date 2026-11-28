@@ -20,6 +20,15 @@ The other controls:
 - Twisting your forearm turns the wrist.
 - Pinching closes the gripper.
 
+**The solver** is a bounded optimisation (L-BFGS-B), so joint limits are hard limits. It puts position first, gives tilt a soft preference (30° off costs about as much as 5 mm off), and pulls slightly toward the previous frame's pose, so the motion stays smooth. An unreachable target leaves the gripper as close as it can get; it never thrashes into a strange pose. A frame takes about 4 ms.
+
+**The ready pose** (`configs/hand_ready_pose.json`) was chosen by search:
+
+- the gripper sits mid-workspace, 25 cm forward and 18 cm up, pointing 37° down
+- the shoulder and elbow each have 29° of room either way
+
+The earlier pose had the shoulder and wrist 1° from their limits, so the gripper couldn't go down or back from it.
+
 The gripper stays inside a box measured from 55 recorded demos and never goes below a 4.5 cm floor (the demos touched the table at 3.2 cm). In simulation, a reach-lower-pinch-carry motion lands within 3.5 mm of target throughout.
 
 **Arm mode (`--mode arm`).** MediaPipe's pose model estimates your shoulder, elbow and wrist in
@@ -50,7 +59,7 @@ with (calibrated follower), plus MediaPipe:
 
 ```bash
 uv pip install --python ~/lerobot/.venv/bin/python --no-deps mediapipe absl-py flatbuffers sounddevice
-uv pip install --python ~/lerobot/.venv/bin/python matplotlib
+uv pip install --python ~/lerobot/.venv/bin/python matplotlib scipy
 ```
 
 `--no-deps` matters: MediaPipe otherwise pulls in a second OpenCV build that overwrites LeRobot's.
@@ -72,7 +81,7 @@ Sit far enough back that your shoulder, elbow and hand are all in the picture. T
 | Key | Does |
 |---|---|
 | **c** | Centre: hold a comfortable pose and press c. That pose now means "ready pose". |
-| **r** | Range (once, after c): for 10 s, move as far as is comfortable every way. Your full reach then maps onto each joint's full allowed range. Saved in `configs/range_<mode>.json`. |
+| **r** | Range (once, after c): for 10 s, move as far as is comfortable every way. Sets **one** scale for all directions (robot workspace size / your sweep size, geometric mean over the three axes, kept within 0.3–1.2×), so the gripper's path has the same shape as your hand's. A short sweep in one direction can't make that direction twitchy, and axes swept less than 8 cm are ignored. Twist stays 1:1. Saved in `configs/range_<mode>.json`. |
 | **1–6** | Reverse a direction if it's wrong. Reach mode: 1 left/right, 2 up/down, 3 forward/back, 4 tilt-following on/off, 5 wrist roll, 6 gripper. Arm and hand modes: 1 base, 2 shoulder, 3 elbow, 4 wrist flex, 5 wrist roll, 6 gripper. Takes effect at once (the robot eases over) and is saved in `mapping.json`. |
 | **m** | Mirror on/off. On, the robot moves like your reflection (it faces you); off, like your own arm (it faces the way you do). Flips base turn and wrist roll. Saved. |
 | **space** | Start/pause following (starts paused). Paused, the robot holds still. |

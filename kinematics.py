@@ -80,32 +80,37 @@ class SO101:
         d = tip - wrist
         return tip, d / np.linalg.norm(d)
 
-    def ik(self, q0: np.ndarray, target: np.ndarray, direction: np.ndarray | None,
-           lo: np.ndarray, hi: np.ndarray, dir_weight: float = 0.02, iters: int = 12) -> np.ndarray:
-        """Damped least squares on pan, lift, elbow and wrist_flex (wrist_roll is set directly).
-        Position comes first; the pointing direction is a softer wish (a 5-joint arm can only point
-        within the vertical plane through its base). dir_weight is in metres per unit of pointing
-        error: 0.02 means 1 rad off in pointing costs about as much as 2 cm off in position.
-        Joint limits are respected."""
-        q = q0.copy()
-        w = dir_weight
-        for _ in range(iters):
+    def elevation(self, q: np.ndarray) -> float:
+        """How far the gripper points up (+) or down (-) from horizontal, radians."""
+        return math.asin(float(np.clip(self.tip_and_dir(q)[1][2], -1, 1)))
+
+    def ik(self, q0: np.ndarray, target: np.ndarray, tilt: float | None,
+           lo: np.ndarray, hi: np.ndarray, tilt_weight: float = 1.0) -> np.ndarray:
+        """Inverse kinematics on pan, lift, elbow and wrist_flex (wrist_roll is set directly).
+
+        A bounded optimisation (L-BFGS-B, so joint limits are hard limits) of
+            |tip - target|^2                      position first (metres)
+          + 1e-4 * tilt_weight * (tilt error)^2   gripper tilt, a soft wish (30 deg off ~ 5 mm off)
+          + 1e-5 * |q - q0|^2                     stay near the last pose: smooth, no jumping
+        starting from the last pose. An unreachable target leaves the tip as close as it can get."""
+        from scipy.optimize import minimize
+
+        x0 = q0[:4].copy()
+        roll = q0[4]
+        wt = 1e-4 * tilt_weight if tilt is not None else 0.0
+
+        def cost(x):
+            q = np.append(x, roll)
             p, d = self.tip_and_dir(q)
-            err = [target - p] + ([w * (direction - d)] if direction is not None else [])
-            e = np.concatenate(err)
-            if np.linalg.norm(e) < 1e-4:
-                break
-            jac = np.zeros((len(e), 4))
-            for i in range(4):
-                dq = q.copy()
-                dq[i] += 1e-4
-                p2, d2 = self.tip_and_dir(dq)
-                col = [(p2 - p)] + ([w * (d2 - d)] if direction is not None else [])
-                jac[:, i] = np.concatenate(col) / 1e-4
-            lam = 0.02
-            step = jac.T @ np.linalg.solve(jac @ jac.T + lam ** 2 * np.eye(len(e)), e)
-            step = np.clip(step, -0.05, 0.05)  # small steps: smooth, no flipping between solutions
-            q[:4] = np.clip(q[:4] + step, lo[:4], hi[:4])
+            c = float(np.sum((p - target) ** 2)) + 1e-5 * float(np.sum((x - x0) ** 2))
+            if wt:
+                c += wt * (math.asin(float(np.clip(d[2], -1, 1))) - tilt) ** 2
+            return c
+
+        res = minimize(cost, x0, method="L-BFGS-B", bounds=list(zip(lo[:4], hi[:4])),
+                       options={"maxiter": 60, "ftol": 1e-12, "gtol": 1e-9, "eps": 1e-6})
+        q = q0.copy()
+        q[:4] = res.x
         return q
 
 

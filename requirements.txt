@@ -4,3 +4,4 @@ absl-py
 flatbuffers
 sounddevice
 matplotlib
+scipy

@@ -237,23 +237,21 @@ def targets(mapping: dict, d: dict[str, float], ready: dict[str, int], bounds, r
             continue
         if k == "pinch":
             p = d["pinch"]
-            if rng and "pinch" in rng:  # your own closed..open pinch
-                a, b = rng["pinch"]
-                p = min(1.0, max(0.0, (p - a) / max(b - a, 0.05)))
+            if rng and "pinch" in rng and rng["pinch"][1] - rng["pinch"][0] >= MIN_SPAN["pinch"]:
+                a, b = rng["pinch"]  # your own closed..open pinch (ignored if you didn't pinch fully)
+                p = min(1.0, max(0.0, (p - a) / (b - a)))
             val = m["closed"] + (m["open"] - m["closed"]) * p
         else:
             s = -1.0 if (mirror and k in MIRRORED) else 1.0
             x = s * d[k]
-            if rng and k in rng:
-                # Range-calibrated: the edge of your reach on each side = the edge of the joint's
-                # allowed range on that side. The centre pose (c) is still the ready pose.
-                a, b = sorted((s * rng[k][0], s * rng[k][1]))
-                reach = b if x > 0 else -a
-                frac = min(1.0, abs(x) / reach) if reach > 1e-3 else 0.0
-                up = (x > 0) == (m["gain"] > 0)
-                val = ready[j] + (hi - ready[j]) * frac if up else ready[j] - (ready[j] - lo) * frac
-            else:
-                val = ready[j] + m["gain"] * x
+            gain = m["gain"]
+            if rng and k in rng and k not in ANGLES and rng[k][1] - rng[k][0] > 1e-6:
+                # Range-calibrated: one gain for both directions, so your whole sweep spans the
+                # joint's whole allowed range. Kept within 0.5x..2x of the set gain, so a short or
+                # lopsided sweep can't make a joint twitchy. Twist/roll angles stay 1:1.
+                fitted = (hi - lo) / (rng[k][1] - rng[k][0])
+                gain = math.copysign(min(2 * abs(gain), max(0.5 * abs(gain), fitted)), gain)
+            val = ready[j] + gain * x
         out[j] = int(round(min(hi, max(lo, val))))
     return out
 
@@ -271,40 +269,46 @@ def reach_targets(m: dict, d: dict[str, float], ready: dict[str, int], kin, q: n
     the ready pose (scaled to the robot's size), and inverse kinematics finds the joint angles.
     Returns (joint goals, new joint angles, gripper target in metres)."""
     box_lo, box_hi = np.array(m["box"]["min"]), np.array(m["box"]["max"])
+    scale = reach_scale(m, rng)
     target = r0.copy()
     signs = {}
     for k, name, axis in REACH_AXES:
         s = m["axes"][name] * (-1.0 if (mirror and name == "right") else 1.0)
         signs[name] = s
-        v = s * d[k]
-        if rng and k in rng:  # your comfortable reach each way -> the robot's box edge that way
-            a, b = sorted((s * rng[k][0], s * rng[k][1]))
-            reach = b if v > 0 else -a
-            frac = min(1.0, abs(v) / reach) if reach > 1e-3 else 0.0
-            ax = axis if v > 0 else -axis
-            # distance from the ready tip to the box wall in direction ax
-            room = min(((box_hi - r0) if c > 0 else (r0 - box_lo))[i] / abs(c)
-                       for i, c in enumerate(ax) if abs(c) > 1e-9)
-            target = target + ax * frac * room
-        else:
-            target = target + axis * m["scale"] * v
+        target = target + axis * scale * s * d[k]
     target = np.clip(target, box_lo, box_hi)
     target[2] = max(target[2], m["floor"])
-    direction = None
+    tilt = None
     if m.get("follow_direction", True) and "tilt" in d:
         # Tilt your hand down 30 deg from the centre pose -> the gripper tilts 30 deg further down
-        # than in the ready pose, facing outward from the base toward the target.
-        e = math.radians(min(89.0, max(-89.0, r0_elev + signs["up"] * d["tilt"])))
-        heading = target[:2] - kin.pan_xy
-        heading = heading / max(np.linalg.norm(heading), 1e-6)
-        direction = np.array([math.cos(e) * heading[0], math.cos(e) * heading[1], math.sin(e)])
-    q = kin.ik(q, target, direction, lo, hi, dir_weight=m["dir_weight"])
+        # than in the ready pose.
+        tilt = math.radians(min(89.0, max(-89.0, r0_elev + signs["up"] * d["tilt"])))
+    q = kin.ik(q, target, tilt, lo, hi, tilt_weight=m["dir_weight"])
     out = kin.to_raw(q)
-    rest = targets(m, d, ready, bounds, rng, mirror, hold)  # wrist_roll and gripper, as in arm mode
+    # wrist_roll copies your forearm twist degree for degree (not stretched); gripper uses your pinch fit
+    rest = targets(m, d, ready, bounds, {k: v for k, v in (rng or {}).items() if k == "pinch"}, mirror, hold)
     out["wrist_roll"], out["gripper"] = rest["wrist_roll"], rest["gripper"]
     for j in JOINTS:
         out[j] = int(min(bounds[j][1], max(bounds[j][0], out[j])))
     return out, q, target
+
+
+MIN_SPAN = {"hx": 0.08, "hy": 0.08, "hz": 0.08, "pinch": 0.3}  # sweeps smaller than this are ignored
+
+
+def reach_scale(m: dict, rng=None) -> float:
+    """One scale for all directions, so the gripper's path has the same shape as your hand's.
+    From the range sweep: for each axis, robot box size / your sweep size; take their geometric
+    mean (so no single short sweep dominates), kept within 0.3x..1.2x. Without a sweep: m["scale"]."""
+    if not rng:
+        return m["scale"]
+    span = np.array(m["box"]["max"]) - np.array(m["box"]["min"])
+    robot = {"hx": span[1], "hy": span[2], "hz": span[0]}
+    ratios = [robot[k] / (rng[k][1] - rng[k][0]) for k in robot
+              if k in rng and rng[k][1] - rng[k][0] >= MIN_SPAN[k]]
+    if not ratios:
+        return m["scale"]
+    return float(min(1.2, max(0.3, math.exp(sum(math.log(r) for r in ratios) / len(ratios)))))
 
 
 def offsets(f: dict[str, float], neutral: dict[str, float]) -> dict[str, float]:
@@ -582,9 +586,16 @@ def main() -> None:
                 range_until = None
                 if len(range_samples) > 30:
                     rng = fit_range(mode, range_samples)
-                    print(f"Range saved to {range_file(mode).relative_to(HERE)}:")
-                    for k, (a, b) in rng.items():
-                        print(f"  {k:6s} {a:+7.2f} .. {b:+7.2f}")
+                    print(f"Range saved to {range_file(mode).relative_to(HERE)}.")
+                    if mode == "reach":
+                        for k, name in [("hz", "forward/back"), ("hx", "left/right"), ("hy", "up/down")]:
+                            span = rng[k][1] - rng[k][0]
+                            print(f"  {name:13s} you swept {span * 100:3.0f} cm"
+                                  + ("" if span >= MIN_SPAN[k] else "  (too small, not used: sweep wider)"))
+                        print(f"  -> robot moves {reach_scale(mapping, rng):.2f} cm per cm of your hand, same every direction")
+                    p = rng.get("pinch", (0, 0))
+                    if p[1] - p[0] < MIN_SPAN["pinch"]:
+                        print("  pinch: not fully closed and opened during the sweep, so not used")
                 else:
                     print("Too few frames with you in view; range not changed. Press r to retry.")
 
