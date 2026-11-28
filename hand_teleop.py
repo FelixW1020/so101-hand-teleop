@@ -309,6 +309,7 @@ def main() -> None:
         pass
     finally:
         cap.release()
+        landmarker.close()  # else MediaPipe prints a harmless TypeError while Python exits
         plt.close("all")
         if bus is not None:
             from arm import park
