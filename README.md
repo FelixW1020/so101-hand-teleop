@@ -52,6 +52,7 @@ Sit far enough back that your shoulder, elbow and hand are all in the picture. T
 |---|---|
 | **c** | Centre: hold a comfortable pose and press c. That pose now means "ready pose". |
 | **r** | Range (once, after c): for 10 s, move as far as is comfortable every way. Your full reach then maps onto each joint's full allowed range. Saved in `configs/range_<mode>.json`. |
+| **1–6** | Reverse one joint if it moves the wrong way: 1 base, 2 shoulder, 3 elbow, 4 wrist flex, 5 wrist roll, 6 gripper. Takes effect at once (the robot eases over) and is saved in `mapping.json`. |
 | **m** | Mirror on/off. On, the robot moves like your reflection (it faces you); off, like your own arm (it faces the way you do). Flips base turn and wrist roll. Saved. |
 | **space** | Start/pause following (starts paused). Paused, the robot holds still. |
 | **q**, **Esc**, Ctrl+C | Quit: the robot parks at rest and the motors are released. |

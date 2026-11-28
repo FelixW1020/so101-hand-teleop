@@ -11,6 +11,8 @@ Keys (click the window first):
     c       centre: hold a comfortable pose and press c. That pose now means "the ready pose".
     r       range (once, after c): for 10 s move as far as is comfortable every way. Your full reach
             then maps onto each joint's full allowed range. Saved per mode in configs/.
+    1-6     reverse one joint if it moves the wrong way (1 base, 2 shoulder, 3 elbow, 4 wrist
+            flex, 5 wrist roll, 6 gripper). Takes effect at once and is saved in mapping.json.
     m       mirror on/off: should the robot move like your reflection (it faces you) or like your
             own arm (it faces the same way you do)? Flips base turn and wrist roll. Saved.
     space   start / pause following (starts paused). Paused, the robot holds still.
@@ -61,6 +63,7 @@ MAPPING = json.loads(MAPPING_FILE.read_text())
 READY_FILE = HERE / "configs/hand_ready_pose.json"
 RANGE_SECONDS = 10
 JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
+FLIP_KEYS = {str(i + 1): j for i, j in enumerate(JOINTS)}  # keys 1-6 reverse one joint each
 ANGLES = {"pan", "twist", "roll"}            # wrap around at +-180
 MIRRORED = {"x", "pan", "twist", "roll"}     # left/right features: the m key flips them
 
@@ -358,6 +361,15 @@ def main() -> None:
             MAPPING["mirror"] = not MAPPING.get("mirror", False)
             MAPPING_FILE.write_text(json.dumps(MAPPING, indent=2) + "\n")
             print(f"Mirror {'ON (robot moves like your reflection)' if MAPPING['mirror'] else 'OFF (robot moves like your own arm)'}; saved.")
+        elif e.key in FLIP_KEYS:
+            j = FLIP_KEYS[e.key]
+            m = MAPPING[mode][j]
+            if "gain" in m:
+                m["gain"] = -m["gain"]
+            else:  # gripper: swap which pinch means open
+                m["closed"], m["open"] = m["open"], m["closed"]
+            MAPPING_FILE.write_text(json.dumps(MAPPING, indent=2) + "\n")
+            print(f"{j} reversed; saved to mapping.json.")
         elif what:
             state[what] = True
 
@@ -483,7 +495,8 @@ def main() -> None:
                 status, colour = (f"RANGE {range_until - now:4.1f}s: reach every way, twist, bend, pinch + open",
                                   (255, 120, 0))
             elif not state["live"]:
-                status, colour = ("PAUSED - space to start" + ("" if rng else ", r to fit your range")), (0, 200, 255)
+                status, colour = ("PAUSED - space to start" + ("" if rng else ", r to fit your range")
+                                  + ", 1-6 reverse a joint"), (0, 200, 255)
             elif not seen:
                 status, colour = "lost you - holding", (0, 0, 255)
             else:
