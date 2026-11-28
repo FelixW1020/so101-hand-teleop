@@ -1,31 +1,38 @@
-"""Drive the SO-101 follower with your hand, seen by the Mac's FaceTime camera.
+"""Drive the SO-101 follower with your own arm (or just your hand), seen by the Mac's FaceTime camera.
 
     source config.sh
-    $PY hand_teleop.py --no-arm      # try the tracking first, arm untouched
-    $PY hand_teleop.py               # drive the arm
-    $PY hand_teleop.py --save-ready  # pose the arm by hand (motors off), save it as the ready pose
+    $PY hand_teleop.py --no-arm        # try the tracking first, robot untouched
+    $PY hand_teleop.py                 # whole-arm control: the robot copies your arm, joint by joint
+    $PY hand_teleop.py --mode hand     # hand-only control: hand position steers the robot
+    $PY hand_teleop.py --side left     # track your left arm instead of your right
+    $PY hand_teleop.py --save-ready    # pose the robot by hand (motors off), save it as the ready pose
 
-In the preview window:
-    c       calibrate: hold your open hand, palm to the camera, where it feels comfortable, press c.
-            That hand position now means "the ready pose"; moving away from it moves the arm.
-    r       range (once, after c): for 10 s move your hand as far as is comfortable every way
-            (left, right, up, down, near, far, tilt both ways, twist both ways, pinch shut and wide
-            open). Your full reach then maps onto each joint's full allowed range. Saved to
-            configs/hand_range.json, so later sessions only need c.
-    space   start / pause following (starts paused). Paused, the arm holds still.
-    q, Esc  quit: the arm goes back to rest and the motors are released.
+Keys (click the window first):
+    c       centre: hold a comfortable pose and press c. That pose now means "the ready pose".
+    r       range (once, after c): for 10 s move as far as is comfortable every way. Your full reach
+            then maps onto each joint's full allowed range. Saved per mode in configs/.
+    m       mirror on/off: should the robot move like your reflection (it faces you) or like your
+            own arm (it faces the same way you do)? Flips base turn and wrist roll. Saved.
+    space   start / pause following (starts paused). Paused, the robot holds still.
+    q, Esc  quit: the robot goes back to rest and the motors are released.
 
-What the camera measures (one ordinary colour camera, no depth sensor):
-    left/right, up/down   where the palm is in the picture
-    nearer/farther        how big the palm looks. MediaPipe also gives the hand's 3D shape in
-                          metres, so the size is measured in 3D and tilting the hand doesn't
-                          read as moving away.
-    tilt, twist           which way the palm faces / how far it is turned like a dial
-    pinch                 the thumb-to-index gap opens and closes the gripper
+WHOLE-ARM MODE (default). MediaPipe's pose model estimates your shoulder, elbow and wrist in 3D
+(metres) from the colour picture, and its hand model does the same for your hand. The SO-101 is
+built like a human arm, so each joint copies its human twin, degree for degree:
+    your arm swinging left/right        -> shoulder_pan
+    your upper arm raising/lowering     -> shoulder_lift
+    your elbow bending                  -> elbow_flex
+    your wrist bending up/down          -> wrist_flex
+    your forearm twisting               -> wrist_roll
+    pinching thumb and index            -> gripper
+
+HAND MODE. Palm position steers: left/right, up/down, nearer/farther (depth from the palm's
+apparent size, measured against its 3D size), tilt, twist like a dial, pinch.
 
 Joints, gains and directions are set in mapping.json (flip a sign if a joint moves the wrong way).
 Safety: every joint stays within `limit` of the ready pose and inside its calibrated end stops,
-goals move at most MAX_STEP per frame, and if the hand leaves the picture the arm holds still.
+goals move at most MAX_STEP per frame, torque is capped, and if you leave the picture the robot
+holds still.
 """
 
 from __future__ import annotations
@@ -41,34 +48,37 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-os.environ.setdefault("GLOG_minloglevel", "2")  # hide MediaPipe's start-up chatter
-os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
-
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-MODEL = HERE / "models/hand_landmarker.task"
-MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
-             "hand_landmarker/float16/latest/hand_landmarker.task")
-MAPPING = json.loads((HERE / "mapping.json").read_text())
+MODELS = {
+    "hand": ("hand_landmarker.task", "hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"),
+    "pose": ("pose_landmarker_lite.task",
+             "pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task"),
+}
+MAPPING_FILE = HERE / "mapping.json"
+MAPPING = json.loads(MAPPING_FILE.read_text())
 READY_FILE = HERE / "configs/hand_ready_pose.json"
-RANGE_FILE = HERE / "configs/hand_range.json"   # written by the r (range) calibration
 RANGE_SECONDS = 10
 JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
-FEATURES = ["x", "y", "depth", "pitch", "twist", "pinch"]
+ANGLES = {"pan", "twist", "roll"}            # wrap around at +-180
+MIRRORED = {"x", "pan", "twist", "roll"}     # left/right features: the m key flips them
 
 MAX_STEP = 14          # raw units per frame (~30 frames/s -> ~37 deg/s at most)
 TORQUE = 700           # 70% torque while following: enough to hold, gentler if it hits something
-LOST_AFTER = 0.3       # seconds without a hand before the arm holds
-HFOV_DEG = 68.0        # FaceTime camera field of view, only used to print depth in cm
+LOST_AFTER = 0.3       # seconds without tracking before the robot holds
+HFOV_DEG = 68.0        # FaceTime camera field of view, only used to print hand depth in cm
 STOP_MARGIN = 60       # stay this far (raw) inside each calibrated end stop
+MIN_VISIBLE = 0.5      # pose landmarks less sure than this count as not seen
 
-# MediaPipe landmark numbers
+# MediaPipe hand landmark numbers
 WRIST, THUMB_TIP, INDEX_MCP, INDEX_TIP, MIDDLE_MCP, PINKY_MCP = 0, 4, 5, 8, 9, 17
 PALM = [WRIST, INDEX_MCP, MIDDLE_MCP, 13, PINKY_MCP]
 SIZE_PAIRS = [(WRIST, INDEX_MCP), (WRIST, PINKY_MCP), (INDEX_MCP, PINKY_MCP), (WRIST, MIDDLE_MCP)]
 BONES = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9), (9, 10), (10, 11),
          (11, 12), (9, 13), (13, 14), (14, 15), (15, 16), (13, 17), (0, 17), (17, 18), (18, 19), (19, 20)]
+# MediaPipe pose landmark numbers (shoulder, elbow, wrist) for each side of the body
+POSE_ARM = {"right": (12, 14, 16), "left": (11, 13, 15)}
 
 
 class OneEuro:
@@ -92,9 +102,29 @@ class OneEuro:
         return self.x
 
 
-def measure(img_lm, world_lm, w: int, h: int, focal: float) -> dict[str, float]:
-    """Hand measurements from one frame (picture already mirrored, like a selfie)."""
-    p = np.array([[l.x * w, l.y * h] for l in img_lm])          # pixels
+def body(v) -> np.ndarray:
+    """MediaPipe world axes (x = picture right, y = down, z = away from camera) -> your own
+    body axes when you face the camera: (your right, up, your front)."""
+    return np.array([-v[0], -v[1], -v[2]])
+
+
+def unit(v: np.ndarray) -> np.ndarray:
+    return v / max(float(np.linalg.norm(v)), 1e-6)
+
+
+def elevation(v: np.ndarray) -> float:
+    return math.degrees(math.atan2(v[1], math.hypot(v[0], v[2])))
+
+
+def pinch_of(q: np.ndarray) -> float:
+    palm = np.linalg.norm(q[MIDDLE_MCP] - q[WRIST])
+    gap = np.linalg.norm(q[THUMB_TIP] - q[INDEX_TIP]) / max(palm, 1e-4)
+    return min(1.0, max(0.0, (gap - 0.25) / (1.1 - 0.25)))
+
+
+def measure_hand(img_lm, world_lm, w: int, h: int, focal: float) -> dict[str, float]:
+    """Hand mode. Positions are as in the mirrored (selfie) preview: your right = picture right."""
+    p = np.array([[(1 - l.x) * w, l.y * h] for l in img_lm])    # pixels, mirrored
     q = np.array([[l.x, l.y, l.z] for l in world_lm])           # metres, hand-centred
     centre = p[PALM].mean(axis=0)
     # Depth: a palm segment of true (sideways) length L metres that spans n pixels is
@@ -106,21 +136,44 @@ def measure(img_lm, world_lm, w: int, h: int, focal: float) -> dict[str, float]:
     pitch = math.degrees(math.atan2(-up[2], math.hypot(up[0], up[1])))
     v = p[MIDDLE_MCP] - p[WRIST]
     twist = math.degrees(math.atan2(v[0], -v[1]))
-    palm = np.linalg.norm(q[MIDDLE_MCP] - q[WRIST])
-    gap = np.linalg.norm(q[THUMB_TIP] - q[INDEX_TIP]) / max(palm, 1e-4)
-    pinch = min(1.0, max(0.0, (gap - 0.25) / (1.1 - 0.25)))
     return {"x": centre[0] / w, "y": -centre[1] / h, "dist": dist, "pitch": pitch, "twist": twist,
-            "pinch": pinch}
+            "pinch": pinch_of(q)}
 
 
-def joint_bounds(ready: dict[str, int]) -> dict[str, tuple[int, int]]:
+def measure_arm(pose_world, hand_world) -> dict[str, float]:
+    """Whole-arm mode: your arm's joint angles in degrees, in your own body axes.
+    pose_world: shoulder, elbow, wrist (3 x 3, metres). hand_world: 21 hand points or None."""
+    sh, el, wr = (body(v) for v in pose_world)
+    upper, fore = el - sh, wr - el
+    reach = wr - sh
+    out = {
+        "pan": math.degrees(math.atan2(reach[0], reach[2])),           # + = toward your right
+        "lift": elevation(upper),                                       # -90 hanging .. +90 overhead
+        "elbow": math.degrees(math.acos(float(np.clip(np.dot(unit(upper), unit(fore)), -1, 1)))),  # 0 straight
+    }
+    if hand_world is not None:
+        q = np.array([body(v) for v in hand_world])
+        hand_dir = q[MIDDLE_MCP] - q[WRIST]
+        out["pitch"] = elevation(hand_dir) - elevation(fore)              # wrist bend, + = hand up
+        # Forearm twist: the palm's facing direction, measured around the forearm axis.
+        axis = unit(fore)
+        normal = np.cross(q[INDEX_MCP] - q[WRIST], q[PINKY_MCP] - q[WRIST])
+        n = unit(normal - np.dot(normal, axis) * axis)
+        ref = np.array([0.0, 1.0, 0.0]) - axis[1] * axis                  # "up", square to the forearm
+        ref = unit(ref) if np.linalg.norm(ref) > 0.2 else unit(np.array([0.0, 0.0, 1.0]) - axis[2] * axis)
+        out["roll"] = math.degrees(math.atan2(float(np.dot(np.cross(ref, n), axis)), float(np.dot(ref, n))))
+        out["pinch"] = pinch_of(q)
+    return out
+
+
+def joint_bounds(mapping: dict, ready: dict[str, int]) -> dict[str, tuple[int, int]]:
     from arm import CALIBRATION
     cal = json.loads(CALIBRATION.read_text()) if CALIBRATION.exists() else {}
     out = {}
     for j in JOINTS:
         lo, hi = (cal[j]["range_min"], cal[j]["range_max"]) if j in cal else (0, 4095)
         lo, hi = max(0, lo + STOP_MARGIN), min(4095, hi - STOP_MARGIN)
-        m = MAPPING[j]
+        m = mapping[j]
         if "limit" in m:
             lo, hi = max(lo, ready[j] - m["limit"]), min(hi, ready[j] + m["limit"])
         else:  # gripper: between its closed and open settings
@@ -129,46 +182,81 @@ def joint_bounds(ready: dict[str, int]) -> dict[str, tuple[int, int]]:
     return out
 
 
-def load_range() -> dict[str, tuple[float, float]] | None:
-    if RANGE_FILE.exists():
-        return {k: tuple(v) for k, v in json.loads(RANGE_FILE.read_text()).items()}
-    return None
+def range_file(mode: str) -> Path:
+    return HERE / f"configs/range_{mode}.json"
 
 
-def fit_range(samples: list[dict[str, float]]) -> dict[str, tuple[float, float]]:
-    """Your comfortable reach in each direction (5th-95th percentile, so one glitchy frame doesn't count)."""
+def load_range(mode: str) -> dict[str, tuple[float, float]] | None:
+    f = range_file(mode)
+    return {k: tuple(v) for k, v in json.loads(f.read_text()).items()} if f.exists() else None
+
+
+def fit_range(mode: str, samples: list[dict[str, float]]) -> dict[str, tuple[float, float]]:
+    """Your comfortable reach each way (5th-95th percentile, so one glitchy frame doesn't count)."""
     rng = {}
-    for k in FEATURES:
-        v = np.array([s[k] for s in samples])
+    for k in samples[0]:
+        v = np.array([s[k] for s in samples if k in s])
         rng[k] = (float(np.percentile(v, 5)), float(np.percentile(v, 95)))
-    RANGE_FILE.write_text(json.dumps(rng, indent=2) + "\n")
+    range_file(mode).write_text(json.dumps(rng, indent=2) + "\n")
     return rng
 
 
-def targets(f: dict[str, float], ready: dict[str, int], bounds, rng=None) -> dict[str, int]:
+def targets(mapping: dict, d: dict[str, float], ready: dict[str, int], bounds, rng=None,
+            mirror: bool = False, hold: dict[str, int] | None = None) -> dict[str, int]:
+    """Joint goals from your offsets from the centre pose (d). Joints whose measurement is missing
+    this frame (hand out of view) keep their `hold` value."""
     out = {}
     for j in JOINTS:
-        m = MAPPING[j]
+        m = mapping[j]
         lo, hi = bounds[j]
-        if m["from"] == "pinch":
-            p = f["pinch"]
-            if rng:  # your own closed..open pinch
+        k = m["from"]
+        if k not in d:
+            out[j] = hold[j] if hold else ready[j]
+            continue
+        if k == "pinch":
+            p = d["pinch"]
+            if rng and "pinch" in rng:  # your own closed..open pinch
                 a, b = rng["pinch"]
                 p = min(1.0, max(0.0, (p - a) / max(b - a, 0.05)))
             val = m["closed"] + (m["open"] - m["closed"]) * p
-        elif rng:
-            # Range-calibrated: the edge of your reach on each side = the edge of the joint's allowed
-            # range on that side. The calibration spot (c) is still the ready pose.
-            d, (a, b) = f[m["from"]], rng[m["from"]]
-            reach = b if d > 0 else -a
-            frac = min(1.0, abs(d) / reach) if reach > 1e-3 else 0.0
-            up = (d > 0) == (m["gain"] > 0)
-            val = ready[j] + (hi - ready[j]) * frac if up else ready[j] - (ready[j] - lo) * frac
         else:
-            val = ready[j] + m["gain"] * f[m["from"]]
-        lo, hi = bounds[j]
+            s = -1.0 if (mirror and k in MIRRORED) else 1.0
+            x = s * d[k]
+            if rng and k in rng:
+                # Range-calibrated: the edge of your reach on each side = the edge of the joint's
+                # allowed range on that side. The centre pose (c) is still the ready pose.
+                a, b = sorted((s * rng[k][0], s * rng[k][1]))
+                reach = b if x > 0 else -a
+                frac = min(1.0, abs(x) / reach) if reach > 1e-3 else 0.0
+                up = (x > 0) == (m["gain"] > 0)
+                val = ready[j] + (hi - ready[j]) * frac if up else ready[j] - (ready[j] - lo) * frac
+            else:
+                val = ready[j] + m["gain"] * x
         out[j] = int(round(min(hi, max(lo, val))))
     return out
+
+
+def offsets(f: dict[str, float], neutral: dict[str, float]) -> dict[str, float]:
+    d = {}
+    for k, v in f.items():
+        if k == "pinch":
+            d[k] = v
+        elif k == "dist":
+            d["depth"] = v / neutral["dist"] - 1
+        elif k in neutral:
+            d[k] = (v - neutral[k] + 180) % 360 - 180 if k in ANGLES else v - neutral[k]
+    return d
+
+
+def ensure_model(name: str) -> Path:
+    fname, url = MODELS[name]
+    path = HERE / "models" / fname
+    if not path.exists():
+        import urllib.request
+        path.parent.mkdir(exist_ok=True)
+        print(f"Downloading the {name} model...")
+        urllib.request.urlretrieve("https://storage.googleapis.com/mediapipe-models/" + url, path)
+    return path
 
 
 def open_camera(index: int) -> cv2.VideoCapture:
@@ -182,6 +270,15 @@ def open_camera(index: int) -> cv2.VideoCapture:
         sys.exit(f"Camera {index} gave no picture. Check HAND_CAM in config.sh "
                  "and that the terminal may use the camera.")
     return cap
+
+
+def quiet_native_logs() -> None:
+    """MediaPipe's C++ side prints warnings every frame. Send the process's stderr to /dev/null
+    but keep Python's own errors on the terminal."""
+    keep = os.dup(2)
+    null = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(null, 2)
+    sys.stderr = os.fdopen(keep, "w", buffering=1)
 
 
 def save_ready() -> None:
@@ -200,30 +297,38 @@ def save_ready() -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--no-arm", action="store_true", help="tracking and preview only")
-    ap.add_argument("--save-ready", action="store_true", help="save the arm's current pose as ready")
+    ap.add_argument("--mode", choices=["arm", "hand"], default="arm")
+    ap.add_argument("--side", choices=["right", "left"], default="right", help="which of your arms (arm mode)")
+    ap.add_argument("--no-arm", action="store_true", help="tracking and preview only, robot untouched")
+    ap.add_argument("--save-ready", action="store_true", help="save the robot's current pose as ready")
     ap.add_argument("--camera", type=int, default=int(os.environ.get("HAND_CAM", 2)))
+    ap.add_argument("--verbose", action="store_true", help="show MediaPipe's own log messages")
     args = ap.parse_args()
     if args.save_ready:
         return save_ready()
+    if not args.verbose:
+        quiet_native_logs()
 
-    import matplotlib
     import matplotlib.pyplot as plt
     import mediapipe as mp
     from mediapipe.tasks.python import BaseOptions
     from mediapipe.tasks.python import vision
 
-    if not MODEL.exists():
-        import urllib.request
-        MODEL.parent.mkdir(exist_ok=True)
-        print("Downloading the hand model (8 MB)...")
-        urllib.request.urlretrieve(MODEL_URL, MODEL)
-    landmarker = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
-        base_options=BaseOptions(model_asset_path=str(MODEL)), running_mode=vision.RunningMode.VIDEO,
-        num_hands=1, min_hand_detection_confidence=0.6, min_tracking_confidence=0.6))
+    mode = args.mode
+    mapping = MAPPING[mode]
+    hand_model = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
+        base_options=BaseOptions(model_asset_path=str(ensure_model("hand"))),
+        running_mode=vision.RunningMode.VIDEO, num_hands=2 if mode == "arm" else 1,
+        min_hand_detection_confidence=0.6, min_tracking_confidence=0.6))
+    pose_model = None
+    if mode == "arm":
+        pose_model = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=str(ensure_model("pose"))),
+            running_mode=vision.RunningMode.VIDEO, min_pose_detection_confidence=0.6,
+            min_tracking_confidence=0.6))
 
     ready = {j: int(v) for j, v in json.loads(READY_FILE.read_text()).items()}
-    bounds = joint_bounds(ready)
+    bounds = joint_bounds(mapping, ready)
     cap = open_camera(args.camera)
 
     bus = None
@@ -239,77 +344,113 @@ def main() -> None:
     for k in [k for k in plt.rcParams if k.startswith("keymap.")]:
         plt.rcParams[k] = []
     fig, ax = plt.subplots(figsize=(9, 5.4))
-    fig.canvas.manager.set_window_title("SO-101 hand control")
+    fig.canvas.manager.set_window_title(f"SO-101 {mode} control")
     ax.axis("off")
     fig.subplots_adjust(0, 0, 1, 1)
     state = {"live": False, "calibrate": False, "quit": False, "range": False}
+    keys = {" ": "live", "c": "calibrate", "r": "range", "m": "mirror", "q": "quit", "escape": "quit"}
 
     def on_key(e):
-        if e.key == " ":
+        what = keys.get(e.key)
+        if what == "live":
             state["live"] = not state["live"]
-        elif e.key == "r":
-            state["range"] = True
-        elif e.key == "c":
-            state["calibrate"] = True
-        elif e.key in ("q", "escape"):
-            state["quit"] = True
+        elif what == "mirror":
+            MAPPING["mirror"] = not MAPPING.get("mirror", False)
+            MAPPING_FILE.write_text(json.dumps(MAPPING, indent=2) + "\n")
+            print(f"Mirror {'ON (robot moves like your reflection)' if MAPPING['mirror'] else 'OFF (robot moves like your own arm)'}; saved.")
+        elif what:
+            state[what] = True
 
     fig.canvas.mpl_connect("key_press_event", on_key)
     fig.canvas.mpl_connect("close_event", lambda e: state.update(quit=True))
+    # Ctrl+C in the terminal: the window's event loop can swallow KeyboardInterrupt, so set the
+    # quit flag directly. The loop then ends normally and the robot parks.
+    import signal
+    signal.signal(signal.SIGINT, lambda *_: state.update(quit=True))
     shown = None
 
-    filters = {k: OneEuro() for k in ["x", "y", "dist", "pitch", "twist"]}
+    if mode == "arm":
+        filters = {k: OneEuro(1.0, 0.004) for k in ["pan", "lift", "elbow", "pitch", "roll"]}
+    else:
+        filters = {k: OneEuro() for k in ["x", "y", "dist", "pitch", "twist"]}
     filters["pinch"] = OneEuro(min_cutoff=2.0, beta=0.1)
     neutral = None
-    rng = load_range()
+    rng = load_range(mode)
     range_until, range_samples = None, []
     last_seen = 0.0
     t_start = time.perf_counter()
     last_ts = -1
     focal = None
-    print("Window open. Hold your open hand up, press c to calibrate, then space to start.")
+    fps, frames, fps_t = 0.0, 0, time.perf_counter()
+    side = POSE_ARM[args.side]
+    print(f"{mode} mode, {'robot untouched' if bus is None else 'robot connected'}. "
+          "Click the window, hold a comfortable pose, press c, then space.")
     try:
         while not state["quit"]:
             ok, frame = cap.read()
             if not ok:
                 continue
-            frame = cv2.flip(frame, 1)
-            small = cv2.resize(frame, (640, 360))
+            small = cv2.resize(frame, (640, 360))          # NOT mirrored: models see the real you
             h, w = small.shape[:2]
             focal = focal or (w / 2) / math.tan(math.radians(HFOV_DEG / 2))
             now = time.perf_counter() - t_start
             ts = max(last_ts + 1, int(now * 1000))
             last_ts = ts
-            rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
-            res = landmarker.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts)
+            image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(small, cv2.COLOR_BGR2RGB))
+            hands = hand_model.detect_for_video(image, ts)
+
+            raw, hand_i = None, None
+            if mode == "arm":
+                pose = pose_model.detect_for_video(image, ts)
+                if pose.pose_landmarks:
+                    lm, wl = pose.pose_landmarks[0], pose.pose_world_landmarks[0]
+                    if min(lm[i].visibility for i in side) >= MIN_VISIBLE:
+                        # Your hand: the tracked hand nearest the pose model's wrist.
+                        wx, wy = lm[side[2]].x, lm[side[2]].y
+                        best = 0.12
+                        for i, hl in enumerate(hands.hand_landmarks):
+                            dd = math.hypot(hl[0].x - wx, hl[0].y - wy)
+                            if dd < best:
+                                best, hand_i = dd, i
+                        raw = measure_arm([[wl[i].x, wl[i].y, wl[i].z] for i in side],
+                                          None if hand_i is None else
+                                          [[l.x, l.y, l.z] for l in hands.hand_world_landmarks[hand_i]])
+                        pts = [(int(lm[i].x * w), int(lm[i].y * h)) for i in side]
+                        cv2.line(small, pts[0], pts[1], (255, 160, 0), 4)
+                        cv2.line(small, pts[1], pts[2], (255, 160, 0), 4)
+                        for pt in pts:
+                            cv2.circle(small, pt, 6, (255, 255, 255), -1)
+            elif hands.hand_landmarks:
+                hand_i = 0
+                raw = measure_hand(hands.hand_landmarks[0], hands.hand_world_landmarks[0], w, h, focal)
 
             f = None
-            if res.hand_landmarks:
-                raw = measure(res.hand_landmarks[0], res.hand_world_landmarks[0], w, h, focal)
+            if raw is not None:
                 f = {k: filters[k](v, now) for k, v in raw.items()}
                 last_seen = now
-                pts = [(int(l.x * w), int(l.y * h)) for l in res.hand_landmarks[0]]
-                for a, b in BONES:
-                    cv2.line(small, pts[a], pts[b], (80, 220, 80), 2)
-                for pt in pts:
-                    cv2.circle(small, pt, 3, (255, 255, 255), -1)
-                if state["calibrate"]:
-                    neutral = dict(f)
-                    state["calibrate"] = False
-                    print(f"Calibrated: hand {f['dist'] * 100:.0f} cm from the camera.")
-            elif state["calibrate"]:
-                print("No hand in view, can't calibrate.")
+                if hand_i is not None:
+                    pts = [(int(l.x * w), int(l.y * h)) for l in hands.hand_landmarks[hand_i]]
+                    for a, b in BONES:
+                        cv2.line(small, pts[a], pts[b], (80, 220, 80), 2)
+                    for pt in pts:
+                        cv2.circle(small, pt, 3, (255, 255, 255), -1)
+            if state["calibrate"]:
                 state["calibrate"] = False
+                need = {"pan", "pitch"} if mode == "arm" else {"x"}
+                if f is not None and need <= f.keys():
+                    neutral = dict(f)
+                    print("Centre set." + (f" Hand {f['dist'] * 100:.0f} cm from the camera." if "dist" in f else ""))
+                else:
+                    print("Can't see your " + ("arm and hand" if mode == "arm" else "hand") + " clearly; try again.")
 
             seen = now - last_seen < LOST_AFTER
-            want = None
+            mirror = MAPPING.get("mirror", False)
+            want, d = None, None
             if f is not None and neutral is not None:
-                d = {"x": f["x"] - neutral["x"], "y": f["y"] - neutral["y"],
-                     "depth": f["dist"] / neutral["dist"] - 1, "pitch": f["pitch"] - neutral["pitch"],
-                     "twist": (f["twist"] - neutral["twist"] + 180) % 360 - 180, "pinch": f["pinch"]}
+                d = offsets(f, neutral)
                 if range_until is not None:
                     range_samples.append(d)
-                want = targets(d, ready, bounds, rng)
+                want = targets(mapping, d, ready, bounds, rng, mirror, hold=goal)
             if want is not None and state["live"] and seen:
                 goal = {j: goal[j] + int(max(-MAX_STEP, min(MAX_STEP, want[j] - goal[j]))) for j in JOINTS}
                 if bus is not None:
@@ -321,56 +462,68 @@ def main() -> None:
             if state["range"]:
                 state["range"] = False
                 if neutral is None:
-                    print("Press c first (calibrate the centre), then r.")
+                    print("Press c first (set the centre), then r.")
                 else:
                     state["live"], range_until, range_samples = False, now + RANGE_SECONDS, []
-                    print("Range calibration: move your hand as far as is comfortable in every direction.")
+                    print("Range: move as far as is comfortable in every direction.")
             if range_until is not None and now >= range_until:
                 range_until = None
                 if len(range_samples) > 30:
-                    rng = fit_range(range_samples)
-                    print("Range saved to configs/hand_range.json:")
+                    rng = fit_range(mode, range_samples)
+                    print(f"Range saved to {range_file(mode).relative_to(HERE)}:")
                     for k, (a, b) in rng.items():
-                        print(f"  {k:6s} {a:+.2f} .. {b:+.2f}")
+                        print(f"  {k:6s} {a:+7.2f} .. {b:+7.2f}")
                 else:
-                    print("Too few frames with a hand in view; range not changed. Press r to retry.")
+                    print("Too few frames with you in view; range not changed. Press r to retry.")
 
+            view = cv2.flip(small, 1)  # show it like a mirror; text goes on after the flip
             if neutral is None:
-                status, colour = "press c with your open hand up to calibrate", (0, 200, 255)
+                status, colour = "hold a comfortable pose, press c", (0, 200, 255)
             elif range_until is not None:
-                status, colour = (f"RANGE {range_until - now:4.1f}s: reach far left/right, up/down, near/far, "
-                                  "tilt, twist, pinch + open", (255, 120, 0))
+                status, colour = (f"RANGE {range_until - now:4.1f}s: reach every way, twist, bend, pinch + open",
+                                  (255, 120, 0))
             elif not state["live"]:
                 status, colour = ("PAUSED - space to start" + ("" if rng else ", r to fit your range")), (0, 200, 255)
             elif not seen:
-                status, colour = "no hand - holding", (0, 0, 255)
+                status, colour = "lost you - holding", (0, 0, 255)
             else:
-                status, colour = "LIVE" + ("" if bus else " (no arm)"), (0, 220, 0)
+                status, colour = "LIVE" + ("" if bus else " (robot untouched)"), (0, 220, 0)
+            frames += 1
+            if time.perf_counter() - fps_t >= 1.0:
+                fps, frames, fps_t = frames / (time.perf_counter() - fps_t), 0, time.perf_counter()
+            status += "   mirror " + ("ON" if mirror else "off") + f"   {fps:.0f} fps"
             lines = [status]
             if f is not None:
-                lines.append(f"dist {f['dist'] * 100:4.0f} cm  pitch {f['pitch']:+4.0f}  "
-                             f"twist {f['twist']:+4.0f}  pinch {f['pinch']:.2f}")
+                if mode == "arm":
+                    lines.append("  ".join(f"{k} {f[k]:+4.0f}" for k in ["pan", "lift", "elbow", "pitch", "roll"] if k in f)
+                                 + (f"  pinch {f['pinch']:.2f}" if "pinch" in f else "  (hand not seen)"))
+                else:
+                    lines.append(f"dist {f['dist'] * 100:4.0f} cm  pitch {f['pitch']:+4.0f}  "
+                                 f"twist {f['twist']:+4.0f}  pinch {f['pinch']:.2f}")
             if want is not None:
-                lines.append("  ".join(f"{j.split('_')[-1]} {goal[j] - ready[j]:+d}" for j in JOINTS[:5])
+                lines.append("robot: " + "  ".join(f"{j.split('_')[-1]} {goal[j] - ready[j]:+d}" for j in JOINTS[:5])
                              + f"  grip {goal['gripper']}")
             for i, text in enumerate(lines):
                 y = 24 + 22 * i
-                cv2.putText(small, text, (8, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 4)
-                cv2.putText(small, text, (8, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+                cv2.putText(view, text, (8, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 4)
+                cv2.putText(view, text, (8, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                             colour if i == 0 else (255, 255, 255), 1)
-            view = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+            rgb = cv2.cvtColor(view, cv2.COLOR_BGR2RGB)
             if shown is None:
-                shown = ax.imshow(view)
+                shown = ax.imshow(rgb)
                 plt.show(block=False)
             else:
-                shown.set_data(view)
+                shown.set_data(rgb)
             fig.canvas.draw_idle()
             fig.canvas.flush_events()
     except KeyboardInterrupt:
         pass
     finally:
+        print(f"Stopping ({fps:.0f} fps at the end).")
         cap.release()
-        landmarker.close()  # else MediaPipe prints a harmless TypeError while Python exits
+        hand_model.close()  # else MediaPipe prints a harmless TypeError while Python exits
+        if pose_model is not None:
+            pose_model.close()
         plt.close("all")
         if bus is not None:
             from arm import park
