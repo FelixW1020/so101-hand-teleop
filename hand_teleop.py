@@ -8,6 +8,10 @@
 In the preview window:
     c       calibrate: hold your open hand, palm to the camera, where it feels comfortable, press c.
             That hand position now means "the ready pose"; moving away from it moves the arm.
+    r       range (once, after c): for 10 s move your hand as far as is comfortable every way
+            (left, right, up, down, near, far, tilt both ways, twist both ways, pinch shut and wide
+            open). Your full reach then maps onto each joint's full allowed range. Saved to
+            configs/hand_range.json, so later sessions only need c.
     space   start / pause following (starts paused). Paused, the arm holds still.
     q, Esc  quit: the arm goes back to rest and the motors are released.
 
@@ -48,6 +52,8 @@ MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/latest/hand_landmarker.task")
 MAPPING = json.loads((HERE / "mapping.json").read_text())
 READY_FILE = HERE / "configs/hand_ready_pose.json"
+RANGE_FILE = HERE / "configs/hand_range.json"   # written by the r (range) calibration
+RANGE_SECONDS = 10
 JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
 FEATURES = ["x", "y", "depth", "pitch", "twist", "pinch"]
 
@@ -123,12 +129,41 @@ def joint_bounds(ready: dict[str, int]) -> dict[str, tuple[int, int]]:
     return out
 
 
-def targets(f: dict[str, float], ready: dict[str, int], bounds) -> dict[str, int]:
+def load_range() -> dict[str, tuple[float, float]] | None:
+    if RANGE_FILE.exists():
+        return {k: tuple(v) for k, v in json.loads(RANGE_FILE.read_text()).items()}
+    return None
+
+
+def fit_range(samples: list[dict[str, float]]) -> dict[str, tuple[float, float]]:
+    """Your comfortable reach in each direction (5th-95th percentile, so one glitchy frame doesn't count)."""
+    rng = {}
+    for k in FEATURES:
+        v = np.array([s[k] for s in samples])
+        rng[k] = (float(np.percentile(v, 5)), float(np.percentile(v, 95)))
+    RANGE_FILE.write_text(json.dumps(rng, indent=2) + "\n")
+    return rng
+
+
+def targets(f: dict[str, float], ready: dict[str, int], bounds, rng=None) -> dict[str, int]:
     out = {}
     for j in JOINTS:
         m = MAPPING[j]
+        lo, hi = bounds[j]
         if m["from"] == "pinch":
-            val = m["closed"] + (m["open"] - m["closed"]) * f["pinch"]
+            p = f["pinch"]
+            if rng:  # your own closed..open pinch
+                a, b = rng["pinch"]
+                p = min(1.0, max(0.0, (p - a) / max(b - a, 0.05)))
+            val = m["closed"] + (m["open"] - m["closed"]) * p
+        elif rng:
+            # Range-calibrated: the edge of your reach on each side = the edge of the joint's allowed
+            # range on that side. The calibration spot (c) is still the ready pose.
+            d, (a, b) = f[m["from"]], rng[m["from"]]
+            reach = b if d > 0 else -a
+            frac = min(1.0, abs(d) / reach) if reach > 1e-3 else 0.0
+            up = (d > 0) == (m["gain"] > 0)
+            val = ready[j] + (hi - ready[j]) * frac if up else ready[j] - (ready[j] - lo) * frac
         else:
             val = ready[j] + m["gain"] * f[m["from"]]
         lo, hi = bounds[j]
@@ -207,11 +242,13 @@ def main() -> None:
     fig.canvas.manager.set_window_title("SO-101 hand control")
     ax.axis("off")
     fig.subplots_adjust(0, 0, 1, 1)
-    state = {"live": False, "calibrate": False, "quit": False}
+    state = {"live": False, "calibrate": False, "quit": False, "range": False}
 
     def on_key(e):
         if e.key == " ":
             state["live"] = not state["live"]
+        elif e.key == "r":
+            state["range"] = True
         elif e.key == "c":
             state["calibrate"] = True
         elif e.key in ("q", "escape"):
@@ -224,6 +261,8 @@ def main() -> None:
     filters = {k: OneEuro() for k in ["x", "y", "dist", "pitch", "twist"]}
     filters["pinch"] = OneEuro(min_cutoff=2.0, beta=0.1)
     neutral = None
+    rng = load_range()
+    range_until, range_samples = None, []
     last_seen = 0.0
     t_start = time.perf_counter()
     last_ts = -1
@@ -268,7 +307,9 @@ def main() -> None:
                 d = {"x": f["x"] - neutral["x"], "y": f["y"] - neutral["y"],
                      "depth": f["dist"] / neutral["dist"] - 1, "pitch": f["pitch"] - neutral["pitch"],
                      "twist": (f["twist"] - neutral["twist"] + 180) % 360 - 180, "pinch": f["pinch"]}
-                want = targets(d, ready, bounds)
+                if range_until is not None:
+                    range_samples.append(d)
+                want = targets(d, ready, bounds, rng)
             if want is not None and state["live"] and seen:
                 goal = {j: goal[j] + int(max(-MAX_STEP, min(MAX_STEP, want[j] - goal[j]))) for j in JOINTS}
                 if bus is not None:
@@ -277,10 +318,30 @@ def main() -> None:
                     except Exception:  # noqa: BLE001  a dropped packet; the next frame resends
                         pass
 
+            if state["range"]:
+                state["range"] = False
+                if neutral is None:
+                    print("Press c first (calibrate the centre), then r.")
+                else:
+                    state["live"], range_until, range_samples = False, now + RANGE_SECONDS, []
+                    print("Range calibration: move your hand as far as is comfortable in every direction.")
+            if range_until is not None and now >= range_until:
+                range_until = None
+                if len(range_samples) > 30:
+                    rng = fit_range(range_samples)
+                    print("Range saved to configs/hand_range.json:")
+                    for k, (a, b) in rng.items():
+                        print(f"  {k:6s} {a:+.2f} .. {b:+.2f}")
+                else:
+                    print("Too few frames with a hand in view; range not changed. Press r to retry.")
+
             if neutral is None:
                 status, colour = "press c with your open hand up to calibrate", (0, 200, 255)
+            elif range_until is not None:
+                status, colour = (f"RANGE {range_until - now:4.1f}s: reach far left/right, up/down, near/far, "
+                                  "tilt, twist, pinch + open", (255, 120, 0))
             elif not state["live"]:
-                status, colour = "PAUSED - space to start", (0, 200, 255)
+                status, colour = ("PAUSED - space to start" + ("" if rng else ", r to fit your range")), (0, 200, 255)
             elif not seen:
                 status, colour = "no hand - holding", (0, 0, 255)
             else:

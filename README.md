@@ -41,6 +41,7 @@ $PY hand_teleop.py            # drive the arm (follower on 12 V)
 The arm first moves slowly to the ready pose (`configs/hand_ready_pose.json`) and holds. Then, in the window:
 
 - **c**: calibrate. Hold your open hand, palm to the camera, where it's comfortable, and press c. That spot now means "ready pose".
+- **r**: fit your range (once, after c). For 10 s, move your hand as far as is comfortable every way: left, right, up, down, near, far, tilt both ways, twist both ways, pinch shut and wide open. Your full reach then maps onto each joint's full allowed range, so small hands, short arms and a cramped desk all get the whole workspace. Saved to `configs/hand_range.json`; later sessions only need **c**.
 - **space**: start/pause following (starts paused).
 - **q** or **Esc**: quit. The arm parks at rest and the motors are released.
 
