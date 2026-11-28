@@ -1,0 +1,113 @@
+"""SO-101 forward and inverse kinematics from the robot's URDF, in plain numpy.
+
+Joint angles follow LeRobot's degree convention: 0 deg = the middle of the joint's calibrated range,
+deg = (raw - mid) * 360 / 4095. robot/so101_new_calib.urdf (from TheRobotStudio/SO-ARM100) is
+defined in that same convention, which is what LeRobot's own end-effector examples use.
+Lengths in metres; the base frame has z pointing up.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+URDF = HERE / "robot/so101_new_calib.urdf"
+ARM = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"]
+
+
+def _rpy(r: float, p: float, y: float) -> np.ndarray:
+    cr, sr, cp, sp, cy, sy = math.cos(r), math.sin(r), math.cos(p), math.sin(p), math.cos(y), math.sin(y)
+    return np.array([[cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+                     [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+                     [-sp, cp * sr, cp * cr]])
+
+
+def _tf(xyz, rpy) -> np.ndarray:
+    t = np.eye(4)
+    t[:3, :3] = _rpy(*rpy)
+    t[:3, 3] = xyz
+    return t
+
+
+def _rot_z(q: float) -> np.ndarray:
+    t = np.eye(4)
+    c, s = math.cos(q), math.sin(q)
+    t[:2, :2] = [[c, -s], [s, c]]
+    return t
+
+
+class SO101:
+    def __init__(self, calibration: dict):
+        root = ET.parse(URDF).getroot()
+        joints = {j.get("name"): j for j in root.findall("joint")}
+
+        def origin(j):
+            o = j.find("origin")
+            return _tf([float(v) for v in o.get("xyz").split()], [float(v) for v in o.get("rpy").split()])
+
+        self.origins = [origin(joints[n]) for n in ARM]
+        self.tip = origin(joints["gripper_frame_joint"])  # between the jaw tips
+        for n in ARM:  # every arm joint turns about its own z axis
+            assert joints[n].find("axis").get("xyz").split() == ["0", "0", "1"], n
+        self.pan_xy = self.origins[0][:2, 3]  # where the base turns, seen from above
+        self.mid = {n: (calibration[n]["range_min"] + calibration[n]["range_max"]) / 2 for n in ARM}
+
+    # raw motor units <-> radians in the URDF convention
+    def to_rad(self, raw: dict[str, int]) -> np.ndarray:
+        return np.array([math.radians((raw[n] - self.mid[n]) * 360 / 4095) for n in ARM])
+
+    def to_raw(self, q: np.ndarray) -> dict[str, int]:
+        return {n: int(round(math.degrees(q[i]) * 4095 / 360 + self.mid[n])) for i, n in enumerate(ARM)}
+
+    def frames(self, q: np.ndarray) -> list[np.ndarray]:
+        """World transform after each joint (pan, lift, elbow, wrist_flex, wrist_roll), then the tip."""
+        t, out = np.eye(4), []
+        for o, qi in zip(self.origins, q):
+            t = t @ o @ _rot_z(qi)
+            out.append(t)
+        out.append(t @ self.tip)
+        return out
+
+    def tip_and_dir(self, q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Jaw-tip position, and the direction the gripper points (wrist joint -> jaw tip)."""
+        f = self.frames(q)
+        tip, wrist = f[-1][:3, 3], f[3][:3, 3]
+        d = tip - wrist
+        return tip, d / np.linalg.norm(d)
+
+    def ik(self, q0: np.ndarray, target: np.ndarray, direction: np.ndarray | None,
+           lo: np.ndarray, hi: np.ndarray, dir_weight: float = 0.02, iters: int = 12) -> np.ndarray:
+        """Damped least squares on pan, lift, elbow and wrist_flex (wrist_roll is set directly).
+        Position comes first; the pointing direction is a softer wish (a 5-joint arm can only point
+        within the vertical plane through its base). dir_weight is in metres per unit of pointing
+        error: 0.02 means 1 rad off in pointing costs about as much as 2 cm off in position.
+        Joint limits are respected."""
+        q = q0.copy()
+        w = dir_weight
+        for _ in range(iters):
+            p, d = self.tip_and_dir(q)
+            err = [target - p] + ([w * (direction - d)] if direction is not None else [])
+            e = np.concatenate(err)
+            if np.linalg.norm(e) < 1e-4:
+                break
+            jac = np.zeros((len(e), 4))
+            for i in range(4):
+                dq = q.copy()
+                dq[i] += 1e-4
+                p2, d2 = self.tip_and_dir(dq)
+                col = [(p2 - p)] + ([w * (d2 - d)] if direction is not None else [])
+                jac[:, i] = np.concatenate(col) / 1e-4
+            lam = 0.02
+            step = jac.T @ np.linalg.solve(jac @ jac.T + lam ** 2 * np.eye(len(e)), e)
+            step = np.clip(step, -0.05, 0.05)  # small steps: smooth, no flipping between solutions
+            q[:4] = np.clip(q[:4] + step, lo[:4], hi[:4])
+        return q
+
+
+def load(calibration_path: Path) -> SO101:
+    return SO101(json.loads(calibration_path.read_text()))

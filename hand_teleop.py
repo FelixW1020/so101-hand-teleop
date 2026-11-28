@@ -2,7 +2,8 @@
 
     source config.sh
     $PY hand_teleop.py --no-arm        # try the tracking first, robot untouched
-    $PY hand_teleop.py                 # whole-arm control: the robot copies your arm, joint by joint
+    $PY hand_teleop.py                 # reach: the gripper goes where your hand goes (inverse kinematics)
+    $PY hand_teleop.py --mode arm      # the robot copies your arm's joint angles, one by one
     $PY hand_teleop.py --mode hand     # hand-only control: hand position steers the robot
     $PY hand_teleop.py --side left     # track your left arm instead of your right
     $PY hand_teleop.py --save-ready    # pose the robot by hand (motors off), save it as the ready pose
@@ -18,7 +19,17 @@ Keys (click the window first):
     space   start / pause following (starts paused). Paused, the robot holds still.
     q, Esc  quit: the robot goes back to rest and the motors are released.
 
-WHOLE-ARM MODE (default). MediaPipe's pose model estimates your shoulder, elbow and wrist in 3D
+REACH MODE (default). Copies where your hand goes rather than your joint angles, because a
+human arm and the SO-101 are built differently (your shoulder swings three ways, the robot's base
+only turns; your arm is twice as long). Your hand's 3D offset from the centre pose, measured from
+your shoulder, moves the gripper tip the same way from the ready pose: forward is forward, down is
+down, scaled to the robot's size. Inverse kinematics on the SO-101 model (robot/so101_new_calib.urdf,
+kinematics.py) finds the joint angles. Tilting your hand down tilts the gripper down; forearm
+twist turns the wrist; pinch closes the gripper. The gripper stays inside a box measured from the
+block_to_bin demos and never goes below the table floor (4.5 cm).
+Keys 1-3 reverse the left/right, up/down and forward/back directions; 4 turns tilt-following off.
+
+ARM MODE (--mode arm). MediaPipe's pose model estimates your shoulder, elbow and wrist in 3D
 (metres) from the colour picture, and its hand model does the same for your hand. The SO-101 is
 built like a human arm, so each joint copies its human twin, degree for degree:
     your arm swinging left/right        -> shoulder_pan
@@ -66,6 +77,7 @@ JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_ro
 FLIP_KEYS = {str(i + 1): j for i, j in enumerate(JOINTS)}  # keys 1-6 reverse one joint each
 ANGLES = {"pan", "twist", "roll"}            # wrap around at +-180
 MIRRORED = {"x", "pan", "twist", "roll"}     # left/right features: the m key flips them
+ABSOLUTE = {"pinch"}                          # used as it is, not as an offset from the centre pose
 
 MAX_STEP = 14          # raw units per frame (~30 frames/s -> ~37 deg/s at most)
 TORQUE = 700           # 70% torque while following: enough to hold, gentler if it hits something
@@ -154,9 +166,11 @@ def measure_arm(pose_world, hand_world) -> dict[str, float]:
         "lift": elevation(upper),                                       # -90 hanging .. +90 overhead
         "elbow": math.degrees(math.acos(float(np.clip(np.dot(unit(upper), unit(fore)), -1, 1)))),  # 0 straight
     }
+    out["hx"], out["hy"], out["hz"] = (float(v) for v in reach)        # wrist from shoulder, metres
     if hand_world is not None:
         q = np.array([body(v) for v in hand_world])
         hand_dir = q[MIDDLE_MCP] - q[WRIST]
+        out["tilt"] = elevation(hand_dir)                                 # hand pointing up(+)/down(-), deg
         out["pitch"] = elevation(hand_dir) - elevation(fore)              # wrist bend, + = hand up
         # Forearm twist: the palm's facing direction, measured around the forearm axis.
         axis = unit(fore)
@@ -176,8 +190,10 @@ def joint_bounds(mapping: dict, ready: dict[str, int]) -> dict[str, tuple[int, i
     for j in JOINTS:
         lo, hi = (cal[j]["range_min"], cal[j]["range_max"]) if j in cal else (0, 4095)
         lo, hi = max(0, lo + STOP_MARGIN), min(4095, hi - STOP_MARGIN)
-        m = mapping[j]
-        if "limit" in m:
+        m = mapping.get(j)
+        if m is None:
+            pass
+        elif "limit" in m:
             lo, hi = max(lo, ready[j] - m["limit"]), min(hi, ready[j] + m["limit"])
         else:  # gripper: between its closed and open settings
             lo, hi = max(lo, min(m["closed"], m["open"])), min(hi, max(m["closed"], m["open"]))
@@ -210,7 +226,10 @@ def targets(mapping: dict, d: dict[str, float], ready: dict[str, int], bounds, r
     this frame (hand out of view) keep their `hold` value."""
     out = {}
     for j in JOINTS:
-        m = mapping[j]
+        m = mapping.get(j)
+        if m is None:
+            out[j] = hold[j] if hold else ready[j]
+            continue
         lo, hi = bounds[j]
         k = m["from"]
         if k not in d:
@@ -239,10 +258,59 @@ def targets(mapping: dict, d: dict[str, float], ready: dict[str, int], bounds, r
     return out
 
 
+# Your body axes -> robot base axes. Robot: z up, forward = -x (where it picks), its right = +y.
+REACH_AXES = [("hx", "right", np.array([0.0, 1.0, 0.0])),
+              ("hy", "up", np.array([0.0, 0.0, 1.0])),
+              ("hz", "forward", np.array([-1.0, 0.0, 0.0]))]
+
+
+def reach_targets(m: dict, d: dict[str, float], ready: dict[str, int], kin, q: np.ndarray,
+                  r0: np.ndarray, r0_elev: float, lo: np.ndarray, hi: np.ndarray, bounds, rng=None, mirror=False,
+                  hold: dict[str, int] | None = None):
+    """Reach mode: your hand's offset from the centre pose moves the gripper tip the same way from
+    the ready pose (scaled to the robot's size), and inverse kinematics finds the joint angles.
+    Returns (joint goals, new joint angles, gripper target in metres)."""
+    box_lo, box_hi = np.array(m["box"]["min"]), np.array(m["box"]["max"])
+    target = r0.copy()
+    signs = {}
+    for k, name, axis in REACH_AXES:
+        s = m["axes"][name] * (-1.0 if (mirror and name == "right") else 1.0)
+        signs[name] = s
+        v = s * d[k]
+        if rng and k in rng:  # your comfortable reach each way -> the robot's box edge that way
+            a, b = sorted((s * rng[k][0], s * rng[k][1]))
+            reach = b if v > 0 else -a
+            frac = min(1.0, abs(v) / reach) if reach > 1e-3 else 0.0
+            ax = axis if v > 0 else -axis
+            # distance from the ready tip to the box wall in direction ax
+            room = min(((box_hi - r0) if c > 0 else (r0 - box_lo))[i] / abs(c)
+                       for i, c in enumerate(ax) if abs(c) > 1e-9)
+            target = target + ax * frac * room
+        else:
+            target = target + axis * m["scale"] * v
+    target = np.clip(target, box_lo, box_hi)
+    target[2] = max(target[2], m["floor"])
+    direction = None
+    if m.get("follow_direction", True) and "tilt" in d:
+        # Tilt your hand down 30 deg from the centre pose -> the gripper tilts 30 deg further down
+        # than in the ready pose, facing outward from the base toward the target.
+        e = math.radians(min(89.0, max(-89.0, r0_elev + signs["up"] * d["tilt"])))
+        heading = target[:2] - kin.pan_xy
+        heading = heading / max(np.linalg.norm(heading), 1e-6)
+        direction = np.array([math.cos(e) * heading[0], math.cos(e) * heading[1], math.sin(e)])
+    q = kin.ik(q, target, direction, lo, hi, dir_weight=m["dir_weight"])
+    out = kin.to_raw(q)
+    rest = targets(m, d, ready, bounds, rng, mirror, hold)  # wrist_roll and gripper, as in arm mode
+    out["wrist_roll"], out["gripper"] = rest["wrist_roll"], rest["gripper"]
+    for j in JOINTS:
+        out[j] = int(min(bounds[j][1], max(bounds[j][0], out[j])))
+    return out, q, target
+
+
 def offsets(f: dict[str, float], neutral: dict[str, float]) -> dict[str, float]:
     d = {}
     for k, v in f.items():
-        if k == "pinch":
+        if k in ABSOLUTE:
             d[k] = v
         elif k == "dist":
             d["depth"] = v / neutral["dist"] - 1
@@ -300,7 +368,7 @@ def save_ready() -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--mode", choices=["arm", "hand"], default="arm")
+    ap.add_argument("--mode", choices=["reach", "arm", "hand"], default="reach")
     ap.add_argument("--side", choices=["right", "left"], default="right", help="which of your arms (arm mode)")
     ap.add_argument("--no-arm", action="store_true", help="tracking and preview only, robot untouched")
     ap.add_argument("--save-ready", action="store_true", help="save the robot's current pose as ready")
@@ -321,10 +389,10 @@ def main() -> None:
     mapping = MAPPING[mode]
     hand_model = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
         base_options=BaseOptions(model_asset_path=str(ensure_model("hand"))),
-        running_mode=vision.RunningMode.VIDEO, num_hands=2 if mode == "arm" else 1,
+        running_mode=vision.RunningMode.VIDEO, num_hands=1 if mode == "hand" else 2,
         min_hand_detection_confidence=0.6, min_tracking_confidence=0.6))
     pose_model = None
-    if mode == "arm":
+    if mode != "hand":
         pose_model = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(ensure_model("pose"))),
             running_mode=vision.RunningMode.VIDEO, min_pose_detection_confidence=0.6,
@@ -332,6 +400,17 @@ def main() -> None:
 
     ready = {j: int(v) for j, v in json.loads(READY_FILE.read_text()).items()}
     bounds = joint_bounds(mapping, ready)
+    kin = q_ik = r0 = r0_elev = ik_lo = ik_hi = None
+    reach_target = None
+    if mode == "reach":
+        import kinematics
+        from arm import CALIBRATION
+        kin = kinematics.load(CALIBRATION)
+        q_ready = kin.to_rad(ready)
+        q_ik, (r0, r0_dir) = q_ready.copy(), kin.tip_and_dir(q_ready)
+        r0_elev = math.degrees(math.asin(float(r0_dir[2])))  # how far the gripper points down in ready
+        ik_lo = kin.to_rad({j: bounds[j][0] for j in kinematics.ARM})
+        ik_hi = kin.to_rad({j: bounds[j][1] for j in kinematics.ARM})
     cap = open_camera(args.camera)
 
     bus = None
@@ -363,7 +442,18 @@ def main() -> None:
             print(f"Mirror {'ON (robot moves like your reflection)' if MAPPING['mirror'] else 'OFF (robot moves like your own arm)'}; saved.")
         elif e.key in FLIP_KEYS:
             j = FLIP_KEYS[e.key]
-            m = MAPPING[mode][j]
+            m = MAPPING[mode].get(j, {})
+            if mode == "reach" and e.key in "1234":
+                if e.key == "4":
+                    MAPPING["reach"]["follow_direction"] = not MAPPING["reach"].get("follow_direction", True)
+                    print("Gripper follows the way your hand points: "
+                          + ("ON" if MAPPING["reach"]["follow_direction"] else "OFF"))
+                else:
+                    name = {"1": "right", "2": "up", "3": "forward"}[e.key]
+                    MAPPING["reach"]["axes"][name] *= -1
+                    print(f"Reach {name}/opposite reversed.")
+                MAPPING_FILE.write_text(json.dumps(MAPPING, indent=2) + "\n")
+                return
             if "gain" in m:
                 m["gain"] = -m["gain"]
             else:  # gripper: swap which pinch means open
@@ -381,8 +471,10 @@ def main() -> None:
     signal.signal(signal.SIGINT, lambda *_: state.update(quit=True))
     shown = None
 
-    if mode == "arm":
+    if mode != "hand":
         filters = {k: OneEuro(1.0, 0.004) for k in ["pan", "lift", "elbow", "pitch", "roll"]}
+        filters.update({k: OneEuro(1.0, 0.5) for k in ["hx", "hy", "hz"]})
+        filters["tilt"] = OneEuro(1.0, 0.004)
     else:
         filters = {k: OneEuro() for k in ["x", "y", "dist", "pitch", "twist"]}
     filters["pinch"] = OneEuro(min_cutoff=2.0, beta=0.1)
@@ -412,7 +504,7 @@ def main() -> None:
             hands = hand_model.detect_for_video(image, ts)
 
             raw, hand_i = None, None
-            if mode == "arm":
+            if mode != "hand":
                 pose = pose_model.detect_for_video(image, ts)
                 if pose.pose_landmarks:
                     lm, wl = pose.pose_landmarks[0], pose.pose_world_landmarks[0]
@@ -448,12 +540,14 @@ def main() -> None:
                         cv2.circle(small, pt, 3, (255, 255, 255), -1)
             if state["calibrate"]:
                 state["calibrate"] = False
-                need = {"pan", "pitch"} if mode == "arm" else {"x"}
+                need = {"pan", "pitch"} if mode != "hand" else {"x"}
                 if f is not None and need <= f.keys():
                     neutral = dict(f)
+                    if kin is not None:
+                        q_ik = kin.to_rad(goal)  # start the solver from where the robot is now
                     print("Centre set." + (f" Hand {f['dist'] * 100:.0f} cm from the camera." if "dist" in f else ""))
                 else:
-                    print("Can't see your " + ("arm and hand" if mode == "arm" else "hand") + " clearly; try again.")
+                    print("Can't see your " + ("arm and hand" if mode != "hand" else "hand") + " clearly; try again.")
 
             seen = now - last_seen < LOST_AFTER
             mirror = MAPPING.get("mirror", False)
@@ -462,7 +556,13 @@ def main() -> None:
                 d = offsets(f, neutral)
                 if range_until is not None:
                     range_samples.append(d)
-                want = targets(mapping, d, ready, bounds, rng, mirror, hold=goal)
+                if mode == "reach":
+                    want, q_new, reach_target = reach_targets(mapping, d, ready, kin, q_ik, r0, r0_elev, ik_lo, ik_hi,
+                                                              bounds, rng, mirror, hold=goal)
+                    if state["live"]:
+                        q_ik = q_new
+                else:
+                    want = targets(mapping, d, ready, bounds, rng, mirror, hold=goal)
             if want is not None and state["live"] and seen:
                 goal = {j: goal[j] + int(max(-MAX_STEP, min(MAX_STEP, want[j] - goal[j]))) for j in JOINTS}
                 if bus is not None:
@@ -507,7 +607,14 @@ def main() -> None:
             status += "   mirror " + ("ON" if mirror else "off") + f"   {fps:.0f} fps"
             lines = [status]
             if f is not None:
-                if mode == "arm":
+                if mode == "reach":
+                    if reach_target is not None:
+                        lines.append("gripper to: fwd {:+.0f} right {:+.0f} up {:+.0f} cm from ready".format(
+                            *((reach_target - r0) * 100 * np.array([-1, 1, 1])))
+                            + ("" if "pinch" in f else "  (hand not seen)"))
+                    else:
+                        lines.append("arm seen" + ("" if "pinch" in f else ", hand not seen"))
+                elif mode == "arm":
                     lines.append("  ".join(f"{k} {f[k]:+4.0f}" for k in ["pan", "lift", "elbow", "pitch", "roll"] if k in f)
                                  + (f"  pinch {f['pinch']:.2f}" if "pinch" in f else "  (hand not seen)"))
                 else:

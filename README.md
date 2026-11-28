@@ -2,7 +2,27 @@
 
 No leader arm, no depth sensor. The Mac's built-in FaceTime camera watches you, and the follower copies you.
 
-**Whole-arm mode (default).** MediaPipe's pose model estimates your shoulder, elbow and wrist in
+**Reach mode (default): the gripper goes where your hand goes.** Copying joint angles leaves gaps, because your arm and the SO-101 are built differently:
+
+- Your shoulder swings three ways; the robot's base only turns.
+- Your arm is about twice as long.
+- When you pick something up, your hand comes down onto it at a different angle from the gripper.
+
+So reach mode copies the motion that matters for picking: **where your hand is**.
+
+1. MediaPipe's pose model gives your wrist's 3D position relative to your shoulder.
+2. Your offset from the centre pose (forward, sideways, up) moves the gripper tip the same way from the ready pose, scaled to the robot's size.
+3. Inverse kinematics on the SO-101 model finds the joint angles: `kinematics.py`, plain numpy, using the same `so101_new_calib.urdf` that LeRobot's end-effector examples use.
+
+The other controls:
+
+- Tilting your hand down tilts the gripper down, relative to how you held it when calibrating.
+- Twisting your forearm turns the wrist.
+- Pinching closes the gripper.
+
+The gripper stays inside a box measured from 55 recorded demos and never goes below a 4.5 cm floor (the demos touched the table at 3.2 cm). In simulation, a reach-lower-pinch-carry motion lands within 3.5 mm of target throughout.
+
+**Arm mode (`--mode arm`).** MediaPipe's pose model estimates your shoulder, elbow and wrist in
 3D (metres) from the colour picture, and its hand model does the same for your hand. The SO-101 is
 built like a human arm, so each robot joint copies its human twin, degree for degree:
 
@@ -41,7 +61,8 @@ Set the follower port and camera index in `config.sh`. The models (hand 8 MB, po
 ```bash
 source config.sh
 $PY hand_teleop.py --no-arm          # tracking only, robot untouched
-$PY hand_teleop.py                   # whole-arm control (follower on 12 V)
+$PY hand_teleop.py                   # reach mode (follower on 12 V)
+$PY hand_teleop.py --mode arm        # copy joint angles instead
 $PY hand_teleop.py --side left       # use your left arm
 $PY hand_teleop.py --mode hand       # hand-only control
 ```
@@ -52,7 +73,7 @@ Sit far enough back that your shoulder, elbow and hand are all in the picture. T
 |---|---|
 | **c** | Centre: hold a comfortable pose and press c. That pose now means "ready pose". |
 | **r** | Range (once, after c): for 10 s, move as far as is comfortable every way. Your full reach then maps onto each joint's full allowed range. Saved in `configs/range_<mode>.json`. |
-| **1–6** | Reverse one joint if it moves the wrong way: 1 base, 2 shoulder, 3 elbow, 4 wrist flex, 5 wrist roll, 6 gripper. Takes effect at once (the robot eases over) and is saved in `mapping.json`. |
+| **1–6** | Reverse a direction if it's wrong. Reach mode: 1 left/right, 2 up/down, 3 forward/back, 4 tilt-following on/off, 5 wrist roll, 6 gripper. Arm and hand modes: 1 base, 2 shoulder, 3 elbow, 4 wrist flex, 5 wrist roll, 6 gripper. Takes effect at once (the robot eases over) and is saved in `mapping.json`. |
 | **m** | Mirror on/off. On, the robot moves like your reflection (it faces you); off, like your own arm (it faces the way you do). Flips base turn and wrist roll. Saved. |
 | **space** | Start/pause following (starts paused). Paused, the robot holds still. |
 | **q**, **Esc**, Ctrl+C | Quit: the robot parks at rest and the motors are released. |
