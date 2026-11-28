@@ -1,0 +1,17 @@
+{
+  "_comment": "How each hand measurement moves each joint. gain = raw motor units per unit of the hand measurement (4096 raw = one turn, ~11.4 raw per degree). Flip a gain's sign if that joint moves the wrong way. limit = most a joint may move away from the ready pose, in raw units.",
+  "shoulder_pan":  {"from": "x",     "gain": -1900, "limit": 700},
+  "elbow_flex":    {"from": "y",     "gain": 2000,  "limit": 700},
+  "shoulder_lift": {"from": "depth", "gain": -1500, "limit": 600},
+  "wrist_flex":    {"from": "pitch", "gain": 10,    "limit": 600},
+  "wrist_roll":    {"from": "twist", "gain": -11.4, "limit": 570},
+  "gripper":       {"from": "pinch", "closed": 1300, "open": 1900},
+  "_units": {
+    "x": "palm left/right, fraction of the picture width (right = +)",
+    "y": "palm up/down, fraction of the picture height (up = +)",
+    "depth": "distance from the camera relative to the calibration distance (0.2 = 20% farther)",
+    "pitch": "degrees the fingers tip toward the camera",
+    "twist": "degrees the hand turns like a dial (clockwise = +)",
+    "pinch": "thumb-to-index gap, 0 = touching, 1 = wide open"
+  }
+}

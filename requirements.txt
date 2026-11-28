@@ -1,0 +1,6 @@
+# Install into the LeRobot environment; see README (mediapipe needs --no-deps)
+mediapipe==1.2.3
+absl-py
+flatbuffers
+sounddevice
+matplotlib
