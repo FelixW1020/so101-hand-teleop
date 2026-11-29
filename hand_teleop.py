@@ -24,10 +24,10 @@ human arm and the SO-101 are built differently (your shoulder swings three ways,
 only turns; your arm is twice as long). Your hand's 3D offset from the centre pose, measured from
 your shoulder, moves the gripper tip the same way from the ready pose: forward is forward, down is
 down, scaled to the robot's size. Inverse kinematics on the SO-101 model (robot/so101_new_calib.urdf,
-kinematics.py) finds the joint angles. Tilting your hand down tilts the gripper down; forearm
+kinematics.py) finds the joint angles. Bending your wrist down tilts the gripper down; forearm
 twist turns the wrist; pinch closes the gripper. The gripper stays inside a box measured from the
 block_to_bin demos and never goes below the table floor (4.5 cm).
-Keys 1-3 reverse the left/right, up/down and forward/back directions; 4 turns tilt-following off.
+Keys 1-3 reverse the left/right, up/down and forward/back directions; 4 reverses the wrist bend.
 
 ARM MODE (--mode arm). MediaPipe's pose model estimates your shoulder, elbow and wrist in 3D
 (metres) from the colour picture, and its hand model does the same for your hand. The SO-101 is
@@ -77,7 +77,7 @@ JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_ro
 FLIP_KEYS = {str(i + 1): j for i, j in enumerate(JOINTS)}  # keys 1-6 reverse one joint each
 ANGLES = {"pan", "twist", "roll", "swing"}            # wrap around at +-180
 MIRRORED = {"x", "pan", "twist", "roll"}     # left/right features: the m key flips them
-ABSOLUTE = {"pinch"}                          # used as it is, not as an offset from the centre pose
+ABSOLUTE = {"pinch", "flex"}                 # used as they are, not as offsets from the centre pose (wrist bend: straight = 0)
 
 # Fastest a goal may move, raw units per second (11.4 raw = 1 deg): ~50 deg/s for the arm. The
 # first version limited each frame to 14 raw, which at 12 fps was 15 deg/s and left the robot
@@ -180,6 +180,7 @@ def make_filters(mode: str) -> dict:
     else:
         filters = {k: OneEuro(1.0, 0.004) for k in ["pan", "lift", "elbow", "pitch", "roll"]}
         filters["tilt"] = OneEuro(SMOOTH["tilt"][0], SMOOTH["tilt"][1])
+        filters["flex"] = OneEuro(SMOOTH["tilt"][0], SMOOTH["tilt"][1])
         for k in ["hx", "hy", "gx", "gy"]:
             filters[k] = OneEuro(*SMOOTH["side"])
         for k in ["hz", "gz"]:
@@ -234,7 +235,7 @@ def measure_hand(img_lm, world_lm, w: int, h: int, focal: float) -> dict[str, fl
             "pinch": pinch_of(q)}
 
 
-def measure_arm(pose_world, hand_world) -> dict[str, float]:
+def measure_arm(pose_world, hand_world, left: bool = False) -> dict[str, float]:
     """Whole-arm mode: your arm's joint angles in degrees, in your own body axes.
     pose_world: shoulder, elbow, wrist (3 x 3, metres). hand_world: 21 hand points or None."""
     sh, el, wr = (body(v) for v in pose_world)
@@ -266,6 +267,13 @@ def measure_arm(pose_world, hand_world) -> dict[str, float]:
         out["roll"] = (None if flipped or abs(toward_camera) > UNSURE_TWIST else
                        math.degrees(math.atan2(float(np.dot(np.cross(ref, n), axis)), float(np.dot(ref, n)))))
         out["pinch"] = pinch_of(q)
+        # Wrist bend: the hand's direction relative to the forearm, measured around the knuckle line
+        # (index knuckle -> little-finger knuckle), - = bent toward the palm (down, when picking).
+        # Uses no palm normal, so it doesn't flip with the palm-up/palm-down confusion.
+        knuckles = unit(q[INDEX_MCP] - q[PINKY_MCP])
+        h = unit(hand_dir)
+        flex = math.degrees(math.atan2(float(np.dot(np.cross(axis, h), knuckles)), float(np.dot(axis, h))))
+        out["flex"] = None if flipped else (-flex if left else flex)
         # Where you'd grip: between thumb tip and index tip, from the wrist. This is the human
         # version of the jaw tips, which is what the robot places. Following the wrist alone
         # missed the ~8 cm your fingertips drop when you tilt your hand down onto something.
@@ -277,7 +285,7 @@ def measure_arm(pose_world, hand_world) -> dict[str, float]:
 
 def steady(raw: dict, last: dict, roll_gate: "AngleGate") -> dict:
     """Fill in angle readings measure_arm couldn't trust this frame with the last good ones."""
-    for k in ("tilt", "pitch", "roll", "gx", "gy", "gz"):
+    for k in ("tilt", "pitch", "roll", "flex", "gx", "gy", "gz"):
         if k not in raw:
             continue
         if raw[k] is None:
@@ -413,12 +421,17 @@ def reach_targets(m: dict, d: dict[str, float], ready: dict[str, int], kin, q: n
     if backlash:
         target = backlash["target"](target)
     tilt = None
-    if m.get("follow_direction", True) and "tilt" in d:
-        # Tilt your hand down 30 deg from the centre pose -> the gripper tilts 30 deg further down
-        # than in the ready pose.
-        t = float(backlash["tilt"]([d["tilt"]])[0]) if backlash else d["tilt"]
-        tilt = math.radians(min(89.0, max(-89.0, r0_elev + s_up * t)))
-    q = kin.ik(q, target, tilt, lo, hi, tilt_weight=m["dir_weight"], max_step=math.radians(IK_STEP_DEG))
+    if "flex" in d:
+        # Wrist straight -> the gripper points as in the ready pose (37 deg down); bend it down 30 deg
+        # -> 30 deg further down. Absolute, not from the centre pose: a recording where c was
+        # pressed with the wrist bent back read every straight wrist as "bend down". On this arm the robot's own wrist is already bent ~90 deg down at
+        # ready (as in every demo pick), so the shoulder and elbow tip the forearm to do it.
+        t = float(backlash["tilt"]([d["flex"]])[0]) if backlash else d["flex"]
+        tilt = math.radians(min(89.0, max(-89.0, r0_elev + m.get("wrist", 1) * t)))
+    # How much the wrist's tilt counts against position: tilt_priority cm of position error weigh
+    # as much as 10 deg of tilt error. 4 cm (replayed sessions: tilt within ~10 deg of your wrist).
+    w_tilt = (m.get("tilt_priority", 2.0) / 100 / math.radians(10)) ** 2
+    q = kin.ik(q, target, tilt, lo, hi, tilt_weight=w_tilt, max_step=math.radians(IK_STEP_DEG))
     out = kin.to_raw(q)
     # wrist_roll copies your forearm twist degree for degree (not stretched); gripper uses your pinch fit
     rest = targets(m, d, ready, bounds, {k: v for k, v in (rng or {}).items() if k == "pinch"}, mirror, hold)
@@ -628,9 +641,9 @@ def main() -> None:
             m = MAPPING[mode].get(j, {})
             if mode == "reach" and e.key in "1234":
                 if e.key == "4":
-                    MAPPING["reach"]["follow_direction"] = not MAPPING["reach"].get("follow_direction", True)
-                    print("Gripper follows the way your hand points: "
-                          + ("ON" if MAPPING["reach"]["follow_direction"] else "OFF"))
+                    MAPPING["reach"]["wrist"] = -MAPPING["reach"].get("wrist", 1)
+                    print("Wrist bend reversed: bending your wrist down now tilts the gripper "
+                          + ("down." if MAPPING["reach"]["wrist"] > 0 else "up."))
                 else:
                     name = {"1": "right", "2": "up", "3": "forward"}[e.key]
                     MAPPING["reach"]["axes"][name] *= -1
@@ -706,7 +719,8 @@ def main() -> None:
                                 best, hand_i = dd, i
                         raw = measure_arm([[wl[i].x, wl[i].y, wl[i].z] for i in side],
                                           None if hand_i is None else
-                                          [[l.x, l.y, l.z] for l in hands.hand_world_landmarks[hand_i]])
+                                          [[l.x, l.y, l.z] for l in hands.hand_world_landmarks[hand_i]],
+                                          left=args.side == "left")
                         pts = [(int(lm[i].x * w), int(lm[i].y * h)) for i in side]
                         cv2.line(small, pts[0], pts[1], (255, 160, 0), 4)
                         cv2.line(small, pts[1], pts[2], (255, 160, 0), 4)

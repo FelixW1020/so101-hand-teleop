@@ -62,7 +62,7 @@ def main() -> None:
                 continue
             pw = e["pose_world"]
             hw = e["hands_world"][e["hand_i"]] if e.get("hand_i") is not None else None
-            raw = ht.steady(ht.measure_arm([pw[i] for i in side], hw), last_good, gate)
+            raw = ht.steady(ht.measure_arm([pw[i] for i in side], hw, left=meta["side"] == "left"), last_good, gate)
             f = ht.add_reach(dict(raw) if raw_target else {k: filters[k](v, e["t"]) for k, v in raw.items()})
             if e["neutral"] != logged_neutral:  # c was pressed here: recompute the centre with today's code
                 logged_neutral, neutral = e["neutral"], dict(f)
@@ -75,7 +75,9 @@ def main() -> None:
             dt = min(0.2, e["t"] - last) if last is not None else 0.05
             goal = ht.step_goal(goal, want, dt)
             last = e["t"]
-            out.append((e["t"], tip(goal), target, want["wrist_roll"], goal))
+            asked = (r0_elev + m.get("wrist", 1) * off["flex"]) if "flex" in off else None
+            out.append((e["t"], tip(goal), target, want["wrist_roll"], goal,
+                        asked, float(np.degrees(kin.elevation(kin.to_rad(goal))))))
         return out
 
     new = run()
@@ -118,6 +120,12 @@ def main() -> None:
     old_goals = [e["goal"] for e in log if e["live"] and e["neutral"] is not None and "pose_world" in e and e["goal"]]
     print("joint travel deg/s (pan lift elbow wrist):  session", travel(old_goals).round(0),
           "  now", travel([o[4] for o in new]).round(0))
+    tl = [(max(-89, min(89, o[5])), o[6]) for o in new if o[5] is not None]
+    if tl:
+        tl = np.array(tl)
+        print(f"gripper tilt: you asked {tl[:, 0].min():+.0f}..{tl[:, 0].max():+.0f} deg, robot gave "
+              f"{tl[:, 1].min():+.0f}..{tl[:, 1].max():+.0f}; mean miss {np.abs(tl[:, 0] - tl[:, 1]).mean():.0f} deg, "
+              f"correlation {np.corrcoef(tl[:, 0], tl[:, 1])[0, 1]:.2f}")
     r = np.abs(np.diff([o[3] for o in new]))
     print(f"wrist roll goal jumps over 100 raw in one frame: {(r > 100).sum()}")
     print(f"lowest gripper target: {min(o[2][2] for o in new) * 100:.1f} cm (floor {m['floor'] * 100:.1f})")

@@ -17,7 +17,7 @@ So reach mode copies the motion that matters for picking: **where your hand is**
 
 The other controls:
 
-- Tilting your hand down tilts the gripper down, relative to how you held it when calibrating.
+- **Bending your wrist tilts the gripper.** With your wrist straight, the gripper points as it does in the ready pose (37° down). Bend down 50° and it points straight down. The bend is measured around your knuckle line, so it doesn't flip when the camera confuses palm-up with palm-down. On this arm, the robot's own wrist is already bent about 90° down at ready, as it is in every demo pick, so the shoulder and elbow tip the forearm to make the tilt. Tilt has priority: 10° of tilt error counts as much as 4 cm of position error (`tilt_priority`). Earlier, tilt was only a soft preference, and reaching out stretched the arm level whatever your wrist did.
 - Twisting your forearm turns the wrist.
 - Pinching closes the gripper.
 
@@ -84,7 +84,7 @@ Sit far enough back that your shoulder, elbow and hand are all in the picture. T
 |---|---|
 | **c** | Centre: hold a comfortable pose and press c. That pose now means "ready pose". |
 | **r** | Range (once, after c): for 10 s, move as far as is comfortable every way: swing left and right, reach out and pull in, up and down, pinch shut and open wide. This sets the base turn per degree of your swing (the demos' 73° of base turn ÷ your swing, 1–2.5×). It also sets **one** scale for out/in and up/down (robot span ÷ your sweep, geometric mean, 0.3–2×), so the gripper's path keeps your hand's shape. Sweeps under 8 cm (15° for swing) are ignored. Twist stays 1:1. Saved in `configs/range_<mode>.json`. |
-| **1–6** | Reverse a direction if it's wrong. Reach mode: 1 left/right, 2 up/down, 3 forward/back, 4 tilt-following on/off, 5 wrist roll, 6 gripper. Arm and hand modes: 1 base, 2 shoulder, 3 elbow, 4 wrist flex, 5 wrist roll, 6 gripper. Takes effect at once (the robot eases over) and is saved in `mapping.json`. |
+| **1–6** | Reverse a direction if it's wrong. Reach mode: 1 left/right, 2 up/down, 3 forward/back, 4 wrist bend (tilt), 5 wrist roll, 6 gripper. Arm and hand modes: 1 base, 2 shoulder, 3 elbow, 4 wrist flex, 5 wrist roll, 6 gripper. Takes effect at once (the robot eases over) and is saved in `mapping.json`. |
 | **+ / -** | Reach mode: make the robot move more / less per cm of your hand (×1.15 per press). Saved. |
 | **m** | Mirror on/off. On, the robot moves like your reflection (it faces you); off, like your own arm (it faces the way you do). Flips base turn and wrist roll. Saved. |
 | **space** | Start/pause following (starts paused). Paused, the robot holds still. |

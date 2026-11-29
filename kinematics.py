@@ -85,13 +85,13 @@ class SO101:
         return math.asin(float(np.clip(self.tip_and_dir(q)[1][2], -1, 1)))
 
     def ik(self, q0: np.ndarray, target: np.ndarray, tilt: float | None,
-           lo: np.ndarray, hi: np.ndarray, tilt_weight: float = 1.0,
+           lo: np.ndarray, hi: np.ndarray, tilt_weight: float = 1e-4,
            max_step: float | None = None) -> np.ndarray:
         """Inverse kinematics on pan, lift, elbow and wrist_flex (wrist_roll is set directly).
 
         A bounded optimisation (L-BFGS-B, so joint limits are hard limits) of
             |tip - target|^2                      position first (metres)
-          + 1e-4 * tilt_weight * (tilt error)^2   gripper tilt, a soft wish (30 deg off ~ 5 mm off)
+          + tilt_weight * (tilt error)^2          gripper tilt (radians); 1e-4: 30 deg off ~ 5 mm off
           + 1e-5 * |q - q0|^2                     stay near the last pose: smooth, no jumping
         starting from the last pose. An unreachable target leaves the tip as close as it can get.
         max_step (radians): each joint stays within this of the last pose, so the arm can't jump to a
@@ -100,7 +100,7 @@ class SO101:
 
         x0 = q0[:4].copy()
         roll = q0[4]
-        wt = 1e-4 * tilt_weight if tilt is not None else 0.0
+        wt = tilt_weight if tilt is not None else 0.0
 
         def cost(x):
             q = np.append(x, roll)
