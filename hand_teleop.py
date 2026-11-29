@@ -378,6 +378,10 @@ def main() -> None:
     ap.add_argument("--save-ready", action="store_true", help="save the robot's current pose as ready")
     ap.add_argument("--camera", type=int, default=int(os.environ.get("HAND_CAM", 2)))
     ap.add_argument("--verbose", action="store_true", help="show MediaPipe's own log messages")
+    ap.add_argument("--record", action="store_true",
+                    help="save a video (you | robot) and a per-frame log to recordings/")
+    ap.add_argument("--robot-cam", type=int, default=int(os.environ.get("ROBOT_CAM", 0)),
+                    help="camera that sees the robot, for --record (-1 = none)")
     args = ap.parse_args()
     if args.save_ready:
         return save_ready()
@@ -491,6 +495,14 @@ def main() -> None:
     focal = None
     fps, frames, fps_t = 0.0, 0, time.perf_counter()
     side = POSE_ARM[args.side]
+    rec = None
+    if args.record:
+        from recorder import Recorder
+        rec = Recorder(None if args.robot_cam < 0 else args.robot_cam, int(os.environ.get("ROBOT_CAM_ROTATION", -90)),
+                       {"mode": mode, "side": args.side, "mapping": MAPPING, "ready": ready, "range": rng,
+                        "robot": bus is not None})
+        print(f"Recording to {rec.dir.relative_to(HERE)}/")
+    pose = None
     print(f"{mode} mode, {'robot untouched' if bus is None else 'robot connected'}. "
           "Click the window, hold a comfortable pose, press c, then space.")
     try:
@@ -507,7 +519,7 @@ def main() -> None:
             image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(small, cv2.COLOR_BGR2RGB))
             hands = hand_model.detect_for_video(image, ts)
 
-            raw, hand_i = None, None
+            raw, hand_i, pose = None, None, None
             if mode != "hand":
                 pose = pose_model.detect_for_video(image, ts)
                 if pose.pose_landmarks:
@@ -639,6 +651,19 @@ def main() -> None:
                 cv2.putText(view, text, (8, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 4)
                 cv2.putText(view, text, (8, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                             colour if i == 0 else (255, 255, 255), 1)
+            if rec is not None:
+                present = None
+                if bus is not None:
+                    try:
+                        present = read_pose(bus)
+                    except Exception:  # noqa: BLE001
+                        pass
+                rec.write(view, {"t": round(now, 4), "live": state["live"], "seen": seen,
+                                 "ranging": range_until is not None, "mirror": mirror,
+                                 "f": f, "d": d, "neutral": neutral, "target": reach_target,
+                                 "q_ik": q_ik if mode == "reach" else None,
+                                 "want": want, "goal": goal, "present": present},
+                          pose, hands, hand_i)
             rgb = cv2.cvtColor(view, cv2.COLOR_BGR2RGB)
             if shown is None:
                 shown = ax.imshow(rgb)
@@ -651,6 +676,8 @@ def main() -> None:
         pass
     finally:
         print(f"Stopping ({fps:.0f} fps at the end).")
+        if rec is not None:
+            rec.close()
         cap.release()
         hand_model.close()  # else MediaPipe prints a harmless TypeError while Python exits
         if pose_model is not None:

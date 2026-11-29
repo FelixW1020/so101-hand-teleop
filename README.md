@@ -74,6 +74,7 @@ $PY hand_teleop.py                   # reach mode (follower on 12 V)
 $PY hand_teleop.py --mode arm        # copy joint angles instead
 $PY hand_teleop.py --side left       # use your left arm
 $PY hand_teleop.py --mode hand       # hand-only control
+$PY hand_teleop.py --record          # also save video + a per-frame log (see below)
 ```
 
 Sit far enough back that your shoulder, elbow and hand are all in the picture. The robot first moves slowly to the ready pose (`configs/hand_ready_pose.json`) and holds. Then, with the window clicked:
@@ -88,6 +89,15 @@ Sit far enough back that your shoulder, elbow and hand are all in the picture. T
 | **q**, **Esc**, Ctrl+C | Quit: the robot parks at rest and the motors are released. |
 
 To choose your own ready pose: `$PY hand_teleop.py --save-ready`, pose the robot by hand (motors off), press Enter.
+
+## Recording a session
+
+`--record` writes `recordings/<date-time>/` (not committed):
+
+- `session.mp4`: your view with the tracking drawn on, side by side with the overhead camera (`ROBOT_CAM`, default index 0, turned -90°)
+- `log.jsonl`: one line per frame with the raw MediaPipe landmarks, the measurements, the gripper target, the goal sent and the robot's actual joint positions
+
+The raw landmarks make it possible to replay a session through a changed mapping offline.
 
 ## Tuning
 
