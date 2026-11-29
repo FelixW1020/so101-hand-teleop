@@ -4,8 +4,11 @@
     $PY replay.py recordings/<date-time>
 
 Recomputes every measurement from the logged landmarks, then the robot goals (same filters,
-speed limit and inverse kinematics as live), and compares them with what happened in the session:
-how far the goals trailed your hand, how often the wrist roll jumped, and the lowest gripper target.
+easing, speed limit and inverse kinematics as live), and compares the gripper tip's path with the
+session as recorded:
+    shake   wobble left in the gripper's path after removing its smooth motion (mm)
+    delay   how far the gripper trails where your fingertips went (ms)
+    error   mean distance from where your fingertips went, scaled to the robot (mm)
 """
 
 from __future__ import annotations
@@ -38,50 +41,86 @@ def main() -> None:
     lo = kin.to_rad({j: bounds[j][0] for j in kinematics.ARM})
     hi = kin.to_rad({j: bounds[j][1] for j in kinematics.ARM})
     side = ht.POSE_ARM[meta["side"]]
+    band = ht.load_band(kin, q_ready, lo, hi, m["floor"])
 
-    filters = {k: ht.OneEuro(1.0, 0.004) for k in ["pan", "lift", "elbow", "pitch", "roll", "tilt"]}
-    filters.update({k: ht.OneEuro(1.0, 0.5) for k in ["hx", "hy", "hz", "gx", "gy", "gz"]})
-    filters["pinch"] = ht.OneEuro(min_cutoff=2.0, beta=0.1)
-    gate, last_good = ht.AngleGate(), {}
-    q, goal, last = q_ready.copy(), dict(ready), None
-    logged_neutral = neutral = None
-    lag_new, lag_old, rolls, zs = [], [], [], []
-    for e in log:
-        if "pose_world" not in e or e["neutral"] is None:
-            last = None
-            continue
-        pw = e["pose_world"]
-        hw = e["hands_world"][e["hand_i"]] if e.get("hand_i") is not None else None
-        raw = ht.measure_arm([pw[i] for i in side], hw)
-        raw = ht.steady(raw, last_good, gate)
-        f = {k: filters[k](v, e["t"]) for k, v in raw.items()}
-        if e["neutral"] != logged_neutral:  # c was pressed here: recompute the centre with today's code
-            logged_neutral, neutral = e["neutral"], dict(f)
-        if not e["live"]:
-            last = None
-            continue
-        off = ht.offsets(f, neutral)
-        want, q, target = ht.reach_targets(m, off, ready, kin, q, r0, r0_elev, lo, hi, bounds, rng,
-                                           e["mirror"], hold=goal)
-        dt = min(0.2, e["t"] - last) if last is not None else 0.05
-        goal = {j: goal[j] + int(np.clip(want[j] - goal[j], -ht.MAX_SPEED[j] * dt, ht.MAX_SPEED[j] * dt))
-                for j in ht.JOINTS}
-        last = e["t"]
-        lag_new.append([abs(want[j] - goal[j]) for j in ht.JOINTS])
-        lag_old.append([abs(e["want"][j] - e["goal"][j]) for j in ht.JOINTS])
-        rolls.append(want["wrist_roll"])
-        zs.append(target[2])
-    if not zs:
+    def tip(goal):
+        return kin.tip_and_dir(kin.to_rad(goal))[0]
+
+    def run(raw_target: bool = False):
+        """Replay; returns per-live-frame (time, gripper tip from the goal sent, target, roll goal).
+        raw_target: no smoothing at all (the reference 'where you really were' is built from it)."""
+        filters = ht.make_filters("reach")
+        backlash = None if raw_target else {"target": ht.Backlash(ht.TARGET_BACKLASH),
+                                            "tilt": ht.Backlash(ht.TILT_BACKLASH)}
+        gate, last_good = ht.AngleGate(), {}
+        q, goal, last = q_ready.copy(), dict(ready), None
+        logged_neutral = neutral = None
+        out = []
+        for e in log:
+            if "pose_world" not in e or e["neutral"] is None:
+                last = None
+                continue
+            pw = e["pose_world"]
+            hw = e["hands_world"][e["hand_i"]] if e.get("hand_i") is not None else None
+            raw = ht.steady(ht.measure_arm([pw[i] for i in side], hw), last_good, gate)
+            f = ht.add_reach(dict(raw) if raw_target else {k: filters[k](v, e["t"]) for k, v in raw.items()})
+            if e["neutral"] != logged_neutral:  # c was pressed here: recompute the centre with today's code
+                logged_neutral, neutral = e["neutral"], dict(f)
+            if not e["live"]:
+                last = None
+                continue
+            off = ht.offsets(f, neutral)
+            want, q, target = ht.reach_targets(m, off, ready, kin, q, r0, r0_elev, lo, hi, bounds, rng,
+                                               e["mirror"], hold=goal, backlash=backlash, band=band)
+            dt = min(0.2, e["t"] - last) if last is not None else 0.05
+            goal = ht.step_goal(goal, want, dt)
+            last = e["t"]
+            out.append((e["t"], tip(goal), target, want["wrist_roll"], goal))
+        return out
+
+    new = run()
+    if not new:
         print(f"{d.name}: no frames where the robot was following (space never pressed?)")
         return
-    lag_new, lag_old = np.array(lag_new), np.array(lag_old)
-    print(f"{d.name}: {len(zs)} live frames, scale {ht.reach_scale(m, rng):.2f}")
-    print("goal trailing your hand, 95th percentile, raw units (11.4 = 1 deg):")
-    for i, j in enumerate(ht.JOINTS):
-        print(f"  {j:14s} session {np.percentile(lag_old[:, i], 95):5.0f}   now {np.percentile(lag_new[:, i], 95):5.0f}")
-    r = np.abs(np.diff(rolls))
-    print(f"wrist roll target jumps over 100 raw in one frame: {(r > 100).sum()}")
-    print(f"lowest gripper target: {min(zs) * 100:.1f} cm (floor {m['floor'] * 100:.1f})")
+    # Reference path: the raw (unsmoothed) target, smoothed afterwards without delay (centred 9-frame
+    # average), i.e. where your fingertips really went, minus the frame-to-frame noise.
+    ref_raw = np.array([o[2] for o in run(raw_target=True)])
+    k = 9
+    ref = np.array([np.convolve(ref_raw[:, i], np.ones(k) / k, mode="same") for i in range(3)]).T
+    t = np.array([o[0] for o in new])
+    old = np.array([tip(e["goal"]) for e in log if e["live"] and e["neutral"] is not None
+                    and "pose_world" in e and e["goal"]])
+
+    def shake(path):  # wobble left after removing the smooth motion, mm
+        p = np.asarray(path)
+        sm = np.array([np.convolve(p[:, i], np.ones(5) / 5, mode="same") for i in range(3)]).T
+        return float(np.linalg.norm((p - sm)[4:-4], axis=1).mean() * 1000)
+
+    def lag(path):  # delay (ms) that best lines the gripper up with the reference, and error then
+        p = np.asarray(path)[k:-k]
+        r = ref[k:-k]
+        errs = [np.linalg.norm(p[s:] - r[: len(r) - s], axis=1).mean() for s in range(0, 15)]
+        s = int(np.argmin(errs))
+        return s * float(np.median(np.diff(t))) * 1000, errs[s] * 1000, errs[0] * 1000
+
+    tips = [o[1] for o in new]
+    print(f"{d.name}: {len(new)} live frames, scale {ht.reach_scale(m, rng, band):.2f}, "
+          f"swing x{ht.swing_gain(m, rng):.1f}")
+    print("gripper tip (from the goals sent)   shake mm   delay ms   error mm (now)")
+    for name, path in [("session as recorded", old), ("current code", tips)]:
+        if len(path) > 2 * k + 15:
+            dl, e_best, e_now = lag(path)
+            print(f"  {name:32s} {shake(path):6.1f}   {dl:7.0f}   {e_now:6.1f}")
+    arm4 = ht.JOINTS[:4]
+    def travel(goals):  # how much the shoulder/elbow/wrist goals move per second, degrees (flailing shows here)
+        g = np.array([[x[j] for j in arm4] for x in goals]) / 11.375
+        return np.abs(np.diff(g, axis=0)).sum(0) / (t[-1] - t[0])
+    old_goals = [e["goal"] for e in log if e["live"] and e["neutral"] is not None and "pose_world" in e and e["goal"]]
+    print("joint travel deg/s (pan lift elbow wrist):  session", travel(old_goals).round(0),
+          "  now", travel([o[4] for o in new]).round(0))
+    r = np.abs(np.diff([o[3] for o in new]))
+    print(f"wrist roll goal jumps over 100 raw in one frame: {(r > 100).sum()}")
+    print(f"lowest gripper target: {min(o[2][2] for o in new) * 100:.1f} cm (floor {m['floor'] * 100:.1f})")
 
 
 if __name__ == "__main__":

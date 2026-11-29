@@ -85,14 +85,17 @@ class SO101:
         return math.asin(float(np.clip(self.tip_and_dir(q)[1][2], -1, 1)))
 
     def ik(self, q0: np.ndarray, target: np.ndarray, tilt: float | None,
-           lo: np.ndarray, hi: np.ndarray, tilt_weight: float = 1.0) -> np.ndarray:
+           lo: np.ndarray, hi: np.ndarray, tilt_weight: float = 1.0,
+           max_step: float | None = None) -> np.ndarray:
         """Inverse kinematics on pan, lift, elbow and wrist_flex (wrist_roll is set directly).
 
         A bounded optimisation (L-BFGS-B, so joint limits are hard limits) of
             |tip - target|^2                      position first (metres)
           + 1e-4 * tilt_weight * (tilt error)^2   gripper tilt, a soft wish (30 deg off ~ 5 mm off)
           + 1e-5 * |q - q0|^2                     stay near the last pose: smooth, no jumping
-        starting from the last pose. An unreachable target leaves the tip as close as it can get."""
+        starting from the last pose. An unreachable target leaves the tip as close as it can get.
+        max_step (radians): each joint stays within this of the last pose, so the arm can't jump to a
+        different way of reaching the same point; a far target is reached over several frames."""
         from scipy.optimize import minimize
 
         x0 = q0[:4].copy()
@@ -107,7 +110,11 @@ class SO101:
                 c += wt * (math.asin(float(np.clip(d[2], -1, 1))) - tilt) ** 2
             return c
 
-        res = minimize(cost, x0, method="L-BFGS-B", bounds=list(zip(lo[:4], hi[:4])),
+        lo4, hi4 = np.array(lo[:4], float), np.array(hi[:4], float)
+        if max_step is not None:
+            lo4 = np.minimum(np.maximum(lo4, x0 - max_step), x0)
+            hi4 = np.maximum(np.minimum(hi4, x0 + max_step), x0)
+        res = minimize(cost, x0, method="L-BFGS-B", bounds=list(zip(lo4, hi4)),
                        options={"maxiter": 60, "ftol": 1e-12, "gtol": 1e-9, "eps": 1e-6})
         q = q0.copy()
         q[:4] = res.x
@@ -116,3 +123,46 @@ class SO101:
 
 def load(calibration_path: Path) -> SO101:
     return SO101(json.loads(calibration_path.read_text()))
+
+
+def reach_band(kin: SO101, q_ready: np.ndarray, lo: np.ndarray, hi: np.ndarray, floor: float,
+               top: float = 0.34, room_deg: float = 3.0) -> dict:
+    """Where the gripper can go *without the arm changing how it's bent*: for each height, the
+    closest and farthest distance from the base's turning axis that inverse kinematics reaches by
+    moving there gradually from the ready pose (as it does live), with every joint at least
+    room_deg inside its limits. Closer in than this, the arm would have to fold against its limits
+    or flip over, and that is where it thrashed. Returns {"z": [...], "rmin": [...], "rmax": [...]}."""
+    room = math.radians(room_deg)
+    lo_in, hi_in = lo + room, hi - room
+
+    def solve(q, r, z):
+        target = np.array([kin.pan_xy[0] - r, 0.0, z])
+        for _ in range(4):
+            q = kin.ik(q, target, None, lo_in, hi_in)
+        return q, float(np.linalg.norm(kin.tip_and_dir(q)[0] - target))
+
+    tip0 = kin.tip_and_dir(q_ready)[0]
+    r_ready = float(np.hypot(tip0[0] - kin.pan_xy[0], tip0[1] - kin.pan_xy[1]))
+    q_ready = q_ready.copy()
+    q_ready[0] = 0.0
+    zs = list(np.arange(floor, top + 1e-9, 0.02))
+    out = {"z": [], "rmin": [], "rmax": []}
+    for z in zs:
+        q, err = q_ready, 0.0
+        for zz in np.linspace(tip0[2], z, 8):          # move to this height at the ready distance
+            q, err = solve(q, r_ready, zz)
+        if err > 0.005:
+            continue
+        edges = []
+        for step in (-0.01, 0.01):                      # then walk in, and out, a centimetre at a time
+            qq, r = q, r_ready
+            while 0.02 < r + step < 0.5:
+                q2, e = solve(qq, r + step, z)
+                if e > 0.004:
+                    break
+                qq, r = q2, r + step
+            edges.append(r)
+        out["z"].append(round(float(z), 3))
+        out["rmin"].append(round(edges[0], 3))
+        out["rmax"].append(round(edges[1], 3))
+    return out

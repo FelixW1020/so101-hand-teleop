@@ -2,8 +2,8 @@
   "_comment": "Which measurement drives each robot joint. gain = raw motor units per unit of the measurement (4096 raw = one turn, so 11.4 = one robot degree per degree). Flip a gain's sign if that joint moves the wrong way. limit = most a joint may move from the ready pose, in raw units. mirror is toggled with the m key. Modes: reach (default: your hand position drives the gripper position), arm (joint angles copied), hand (palm steers).",
   "mirror": false,
   "reach": {
-    "_comment": "Hand position -> gripper position (inverse kinematics). scale = robot metres per metre of your hand (before the r range fit). box = where the jaw tips may go, in the robot base frame (metres; forward is -x, the robot's right is +y, up is +z), taken from the block_to_bin demos. floor = lowest jaw-tip height (the demos touched the table at 0.032). axes: flip with keys 1-3. dir_weight (0..1): how strongly the gripper's tilt follows your hand's tilt; tilt only uses the arm's spare degree of freedom, so it never moves the tip off target (key 4 turns it off).",
-    "scale": 0.6,
+    "_comment": "Reach mode: your fingertips' swing around your shoulder turns the base, their distance out moves the gripper out from the base, their height moves it up/down (inverse kinematics). scale = gripper metres per metre of your hand before the r range fit; swing_gain = base degrees per degree you swing before the fit. The gripper stays inside the band the arm reaches without folding against its limits (configs/reach_band.json, measured automatically), above floor (lowest jaw-tip height, m). box = workspace from the block_to_bin demos (robot base frame, m; forward -x, right +y, up +z), used for the height range. axes: flip with keys 1-3. dir_weight (0..1): how strongly the gripper's tilt follows your hand's tilt (key 4 turns it off).",
+    "scale": 1.0,
     "box": {
       "min": [
         -0.32,
@@ -33,7 +33,8 @@
       "from": "pinch",
       "closed": 1300,
       "open": 1900
-    }
+    },
+    "swing_gain": 1.5
   },
   "arm": {
     "shoulder_pan": {

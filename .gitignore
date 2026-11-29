@@ -3,3 +3,4 @@ __pycache__/
 .DS_Store
 models/
 recordings/
+configs/reach_band.json

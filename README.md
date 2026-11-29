@@ -11,8 +11,9 @@ No leader arm, no depth sensor. The Mac's built-in FaceTime camera watches you, 
 So reach mode copies the motion that matters for picking: **where your hand is**.
 
 1. MediaPipe's pose model gives your wrist's 3D position relative to your shoulder, and the hand model adds the offset from your wrist to the point between your thumb and index fingertips. That point is the human version of the gripper's jaw tips. Following the wrist alone missed the 10–14 cm your fingertips drop and reach forward when you tilt your hand onto an object; recordings showed the wrist itself moving under 3 cm.
-2. Your offset from the centre pose (forward, sideways, up) moves the gripper tip the same way from the ready pose, scaled to the robot's size.
-3. Inverse kinematics on the SO-101 model finds the joint angles: `kinematics.py`, plain numpy, using the same `so101_new_calib.urdf` that LeRobot's end-effector examples use.
+2. Those fingertips are described the way the robot is built around its base: how far you've **swung** them around your shoulder, how far **out** from your shoulder they are, and their **height**. Relative to the centre pose, your swing turns the base, distance out moves the gripper out from the base, and height moves it up and down. An earlier version copied straight left/right/forward offsets. Your hand swinging across your body moves on an arc that also comes in toward you, so that version drove the gripper back into the base, and the arm folded up and thrashed.
+3. The target stays inside the **reach band**: the region the arm reaches from the ready pose without changing how it's bent and with every joint at least 3° from its limit. At table height that's 25–36 cm from the base, which covers the 23–33 cm the demos used. It's measured automatically (`kinematics.reach_band`, cached in `configs/reach_band.json`). Closer in, the arm would have to fold against its limits or flip over.
+4. Inverse kinematics on the SO-101 model finds the joint angles: `kinematics.py`, plain numpy, using the same `so101_new_calib.urdf` that LeRobot's end-effector examples use.
 
 The other controls:
 
@@ -82,7 +83,7 @@ Sit far enough back that your shoulder, elbow and hand are all in the picture. T
 | Key | Does |
 |---|---|
 | **c** | Centre: hold a comfortable pose and press c. That pose now means "ready pose". |
-| **r** | Range (once, after c): for 10 s, move as far as is comfortable every way. Sets **one** scale for all directions (robot workspace size / your sweep size, geometric mean over the three axes, kept within 0.3–1.2×), so the gripper's path has the same shape as your hand's. A short sweep in one direction can't make that direction twitchy, and axes swept less than 8 cm are ignored. Twist stays 1:1. Saved in `configs/range_<mode>.json`. |
+| **r** | Range (once, after c): for 10 s, move as far as is comfortable every way: swing left and right, reach out and pull in, up and down, pinch shut and open wide. This sets the base turn per degree of your swing (the demos' 73° of base turn ÷ your swing, 1–2.5×). It also sets **one** scale for out/in and up/down (robot span ÷ your sweep, geometric mean, 0.3–2×), so the gripper's path keeps your hand's shape. Sweeps under 8 cm (15° for swing) are ignored. Twist stays 1:1. Saved in `configs/range_<mode>.json`. |
 | **1–6** | Reverse a direction if it's wrong. Reach mode: 1 left/right, 2 up/down, 3 forward/back, 4 tilt-following on/off, 5 wrist roll, 6 gripper. Arm and hand modes: 1 base, 2 shoulder, 3 elbow, 4 wrist flex, 5 wrist roll, 6 gripper. Takes effect at once (the robot eases over) and is saved in `mapping.json`. |
 | **+ / -** | Reach mode: make the robot move more / less per cm of your hand (×1.15 per press). Saved. |
 | **m** | Mirror on/off. On, the robot moves like your reflection (it faces you); off, like your own arm (it faces the way you do). Flips base turn and wrist roll. Saved. |
@@ -103,6 +104,7 @@ To choose your own ready pose: `$PY hand_teleop.py --save-ready`, pose the robot
 ## What one camera gets wrong, and how it's handled
 
 - **Depth flips.** The 3D hand model sometimes reports the hand pointing back at you, or flips between palm-up and palm-down while the hand points at the camera. In those frames, tilt, twist and the fingertip offset keep their last good value.
+- **Jitter.** Depth (toward or away from the camera) wobbles about 11 mm frame to frame, against 3–4 mm for the other directions, so it gets the most smoothing (`SMOOTH`). The target ignores changes under 6 mm (a backlash filter: a still hand gives a still robot). Joint goals ease in with a 0.12 s time constant. Between frames the solver may move each joint at most 6°, so it can't jump to a different arm pose. Replaying the session that felt unstable through this code cuts gripper shake from 5.2 to 1.9 mm and joint movement by more than half.
 - **Twist glitches.** A twist reading more than 40° from the last one counts only if it lasts 4 frames. One recorded session had 39 one-frame jumps of the wrist target; there are 2 now.
 
 ## Tuning

@@ -75,7 +75,7 @@ READY_FILE = HERE / "configs/hand_ready_pose.json"
 RANGE_SECONDS = 10
 JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
 FLIP_KEYS = {str(i + 1): j for i, j in enumerate(JOINTS)}  # keys 1-6 reverse one joint each
-ANGLES = {"pan", "twist", "roll"}            # wrap around at +-180
+ANGLES = {"pan", "twist", "roll", "swing"}            # wrap around at +-180
 MIRRORED = {"x", "pan", "twist", "roll"}     # left/right features: the m key flips them
 ABSOLUTE = {"pinch"}                          # used as it is, not as an offset from the centre pose
 
@@ -84,6 +84,14 @@ ABSOLUTE = {"pinch"}                          # used as it is, not as an offset 
 # 1-2 s behind your hand.
 MAX_SPEED = {"shoulder_pan": 570, "shoulder_lift": 570, "elbow_flex": 570, "wrist_flex": 680,
              "wrist_roll": 570, "gripper": 2000}
+# Steadiness (tuned by replaying recorded sessions, replay.py): One-Euro (min cutoff Hz, beta) for
+# hand position sideways/up-down, depth and tilt; target backlash (metres, robot side; tilt deg);
+# goal easing time constant (s).
+SMOOTH = {"side": (0.8, 1.0), "depth": (0.4, 0.5), "tilt": (0.6, 0.004)}
+TARGET_BACKLASH = 0.006
+TILT_BACKLASH = 4.0
+GOAL_EASE = 0.12
+IK_STEP_DEG = 6.0      # the solver may move each joint at most this far per frame: no jumping to another pose
 UNSURE_BACK = -0.4     # hand direction this much toward you: a depth flip, not a real pose
 UNSURE_TWIST = 0.8     # hand pointing this straight at (or away from) the camera: twist is ambiguous
 ROLL_JUMP = 40         # deg: a forearm-twist reading this far from the last is a glitch unless it lasts
@@ -146,6 +154,46 @@ class OneEuro:
         self.x += self._a(self.min_cutoff + self.beta * abs(self.dx), dt) * (x - self.x)
         self.t = t
         return self.x
+
+
+class Backlash:
+    """Ignores changes smaller than `width` (like gear backlash): a held-still hand gives a perfectly
+    still target, and real moves pass through continuously, `width` behind on a reversal."""
+
+    def __init__(self, width):
+        self.width, self.v = np.asarray(width, float), None
+
+    def __call__(self, x):
+        x = np.asarray(x, float)
+        if self.v is None:
+            self.v = x.copy()
+        else:
+            self.v = np.clip(self.v, x - self.width, x + self.width)
+        return self.v.copy()
+
+
+def make_filters(mode: str) -> dict:
+    """Smoothing per measurement. One camera's depth (toward/away from it) is the noisiest reading,
+    about 11 mm frame to frame against 3-4 mm sideways and up/down, so it gets the most smoothing."""
+    if mode == "hand":
+        filters = {k: OneEuro() for k in ["x", "y", "dist", "pitch", "twist"]}
+    else:
+        filters = {k: OneEuro(1.0, 0.004) for k in ["pan", "lift", "elbow", "pitch", "roll"]}
+        filters["tilt"] = OneEuro(SMOOTH["tilt"][0], SMOOTH["tilt"][1])
+        for k in ["hx", "hy", "gx", "gy"]:
+            filters[k] = OneEuro(*SMOOTH["side"])
+        for k in ["hz", "gz"]:
+            filters[k] = OneEuro(*SMOOTH["depth"])
+    filters["pinch"] = OneEuro(min_cutoff=2.0, beta=0.1)
+    return filters
+
+
+def step_goal(goal: dict, want: dict, dt: float) -> dict:
+    """Ease the goal toward the wanted pose (time constant GOAL_EASE s), never faster than MAX_SPEED.
+    Easing rounds off what jitter is left; a hard speed cap alone passed it straight to the motors."""
+    a = 1.0 - math.exp(-dt / GOAL_EASE)
+    return {j: goal[j] + int(round(max(-MAX_SPEED[j] * dt, min(MAX_SPEED[j] * dt, a * (want[j] - goal[j])))))
+            for j in JOINTS}
 
 
 def body(v) -> np.ndarray:
@@ -274,10 +322,6 @@ def load_range(mode: str) -> dict[str, tuple[float, float]] | None:
 def fit_range(mode: str, samples: list[dict[str, float]]) -> dict[str, tuple[float, float]]:
     """Your comfortable reach each way (5th-95th percentile, so one glitchy frame doesn't count)."""
     rng = {}
-    for smp in samples:  # fingertip position = wrist + wrist-to-fingertips (what reach mode follows)
-        for a in "xyz":
-            if "h" + a in smp and "g" + a in smp:
-                smp["p" + a] = smp["h" + a] + smp["g" + a]
     for k in {k for smp in samples for k in smp}:
         v = np.array([s[k] for s in samples if k in s])
         rng[k] = (float(np.percentile(v, 5)), float(np.percentile(v, 95)))
@@ -321,35 +365,60 @@ def targets(mapping: dict, d: dict[str, float], ready: dict[str, int], bounds, r
     return out
 
 
-# Your body axes -> robot base axes. Robot: z up, forward = -x (where it picks), its right = +y.
-REACH_AXES = [("hx", "right", np.array([0.0, 1.0, 0.0])),
-              ("hy", "up", np.array([0.0, 0.0, 1.0])),
-              ("hz", "forward", np.array([-1.0, 0.0, 0.0]))]
+def add_reach(f: dict[str, float]) -> dict[str, float]:
+    """Where your fingertips are, around your shoulder, the way the robot is built around its base:
+        swing   degrees your hand is swung to your right, seen from above (the robot's base turn)
+        out     metres from your shoulder, seen from above (the gripper's distance from the base)
+        height  metres above your shoulder
+    Fingertips = wrist + wrist-to-fingertips. Mapping these instead of left/right/forward offsets
+    matters: swinging your hand across your body moves it on an arc that also comes in toward you,
+    which as a straight offset sent the gripper back into the robot's base."""
+    if "hx" not in f:
+        return f
+    x = f["hx"] + f.get("gx", 0.0)
+    y = f["hy"] + f.get("gy", 0.0)
+    z = f["hz"] + f.get("gz", 0.0)
+    f["swing"] = math.degrees(math.atan2(x, z))
+    f["out"] = math.hypot(x, z)
+    f["height"] = y
+    return f
+
+
+def band_limits(band: dict | None, z: float) -> tuple[float, float]:
+    if not band:
+        return 0.13, 0.38
+    return (float(np.interp(z, band["z"], band["rmin"])), float(np.interp(z, band["z"], band["rmax"])))
 
 
 def reach_targets(m: dict, d: dict[str, float], ready: dict[str, int], kin, q: np.ndarray,
                   r0: np.ndarray, r0_elev: float, lo: np.ndarray, hi: np.ndarray, bounds, rng=None, mirror=False,
-                  hold: dict[str, int] | None = None):
-    """Reach mode: your hand's offset from the centre pose moves the gripper tip the same way from
-    the ready pose (scaled to the robot's size), and inverse kinematics finds the joint angles.
-    Returns (joint goals, new joint angles, gripper target in metres)."""
-    box_lo, box_hi = np.array(m["box"]["min"]), np.array(m["box"]["max"])
-    scale = reach_scale(m, rng)
-    target = r0.copy()
-    signs = {}
-    for k, name, axis in REACH_AXES:
-        s = m["axes"][name] * (-1.0 if (mirror and name == "right") else 1.0)
-        signs[name] = s
-        # wrist position plus the wrist-to-fingertips offset = where your fingertips are
-        target = target + axis * scale * s * (d[k] + d.get("g" + k[1], 0.0))
-    target = np.clip(target, box_lo, box_hi)
-    target[2] = max(target[2], m["floor"])
+                  hold: dict[str, int] | None = None, backlash: dict | None = None, band: dict | None = None):
+    """Reach mode. Your fingertips' swing, distance out and height (add_reach), as offsets from the
+    centre pose, move the gripper from the ready pose: swing turns it around the base, out moves it
+    away from the base, height moves it up. The target is kept inside `band` (kinematics.reach_band:
+    where the arm reaches without folding against its limits), then inverse kinematics finds the
+    joint angles. Returns (joint goals, new joint angles, gripper target in metres)."""
+    scale = reach_scale(m, rng, band)
+    s_right = m["axes"]["right"] * (-1.0 if mirror else 1.0)
+    s_fwd, s_up = m["axes"]["forward"], m["axes"]["up"]
+    rel0 = r0[:2] - kin.pan_xy
+    theta0 = math.atan2(rel0[1], -rel0[0])            # 0 = straight ahead, + = toward the robot's right
+    rad0 = float(np.hypot(*rel0))
+    theta = theta0 + math.radians(swing_gain(m, rng) * s_right * d.get("swing", 0.0))
+    z = r0[2] + scale * s_up * d.get("height", 0.0)
+    z = min(max(z, m["floor"]), (band or {"z": [0.34]})["z"][-1])
+    rmin, rmax = band_limits(band, z)
+    rad = min(max(rad0 + scale * s_fwd * d.get("out", 0.0), rmin), rmax)
+    target = np.array([kin.pan_xy[0] - rad * math.cos(theta), kin.pan_xy[1] + rad * math.sin(theta), z])
+    if backlash:
+        target = backlash["target"](target)
     tilt = None
     if m.get("follow_direction", True) and "tilt" in d:
         # Tilt your hand down 30 deg from the centre pose -> the gripper tilts 30 deg further down
         # than in the ready pose.
-        tilt = math.radians(min(89.0, max(-89.0, r0_elev + signs["up"] * d["tilt"])))
-    q = kin.ik(q, target, tilt, lo, hi, tilt_weight=m["dir_weight"])
+        t = float(backlash["tilt"]([d["tilt"]])[0]) if backlash else d["tilt"]
+        tilt = math.radians(min(89.0, max(-89.0, r0_elev + s_up * t)))
+    q = kin.ik(q, target, tilt, lo, hi, tilt_weight=m["dir_weight"], max_step=math.radians(IK_STEP_DEG))
     out = kin.to_raw(q)
     # wrist_roll copies your forearm twist degree for degree (not stretched); gripper uses your pinch fit
     rest = targets(m, d, ready, bounds, {k: v for k, v in (rng or {}).items() if k == "pinch"}, mirror, hold)
@@ -359,27 +428,33 @@ def reach_targets(m: dict, d: dict[str, float], ready: dict[str, int], kin, q: n
     return out, q, target
 
 
-MIN_SPAN = {"hx": 0.08, "hy": 0.08, "hz": 0.08, "pinch": 0.3}  # sweeps smaller than this are ignored
+MIN_SPAN = {"out": 0.08, "height": 0.08, "swing": 15.0, "pinch": 0.3}  # sweeps smaller than this are ignored
+ROBOT_SWING = 73.0  # degrees of base turn the 55 block_to_bin demos used (1st-99th percentile)
 
 
-def reach_scale(m: dict, rng=None) -> float:
-    """One scale for all directions, so the gripper's path has the same shape as your hand's.
-    From the range sweep: for each axis, robot box size / your sweep size; take their geometric
-    mean (so no single short sweep dominates), kept within 0.3x..2x. Without a sweep: m["scale"].
-    Then times m["scale_adjust"], set live with the + and - keys."""
-    return m.get("scale_adjust", 1.0) * _fitted_scale(m, rng)
+def swing_gain(m: dict, rng=None) -> float:
+    """Robot base degrees per degree you swing: from the range sweep, the demos' base-turn span over
+    your swing span (1x..2.5x); without a sweep, m["swing_gain"]."""
+    if rng and "swing" in rng and rng["swing"][1] - rng["swing"][0] >= MIN_SPAN["swing"]:
+        return float(min(2.5, max(1.0, ROBOT_SWING / (rng["swing"][1] - rng["swing"][0]))))
+    return m.get("swing_gain", 1.5)
 
 
-def _fitted_scale(m: dict, rng=None) -> float:
+def reach_scale(m: dict, rng=None, band: dict | None = None) -> float:
+    """One scale for distance out and height, so the gripper's path keeps your hand's shape.
+    From the range sweep: robot span / your sweep span for each (out: the reach band's width at
+    mid height; height: the box's), geometric mean, kept within 0.3x..2x. Without a sweep:
+    m["scale"]. Then times m["scale_adjust"], set live with the + and - keys."""
+    return m.get("scale_adjust", 1.0) * _fitted_scale(m, rng, band)
+
+
+def _fitted_scale(m: dict, rng=None, band: dict | None = None) -> float:
     if not rng:
         return m["scale"]
-    span = np.array(m["box"]["max"]) - np.array(m["box"]["min"])
-    robot = {"x": span[1], "y": span[2], "z": span[0]}
-    ratios = []
-    for a in robot:
-        k = ("p" if "p" + a in rng else "h") + a   # fingertip sweep if recorded, else wrist
-        if k in rng and rng[k][1] - rng[k][0] >= MIN_SPAN["h" + a]:
-            ratios.append(robot[a] / (rng[k][1] - rng[k][0]))
+    rmin, rmax = band_limits(band, 0.15)
+    robot = {"out": rmax - rmin, "height": m["box"]["max"][2] - m["box"]["min"][2]}
+    ratios = [robot[k] / (rng[k][1] - rng[k][0]) for k in robot
+              if k in rng and rng[k][1] - rng[k][0] >= MIN_SPAN[k]]
     if not ratios:
         return m["scale"]
     return float(min(2.0, max(0.3, math.exp(sum(math.log(r) for r in ratios) / len(ratios)))))
@@ -395,6 +470,25 @@ def offsets(f: dict[str, float], neutral: dict[str, float]) -> dict[str, float]:
         elif k in neutral:
             d[k] = (v - neutral[k] + 180) % 360 - 180 if k in ANGLES else v - neutral[k]
     return d
+
+
+def load_band(kin, q_ready, lo, hi, floor) -> dict:
+    """kinematics.reach_band for this ready pose and these limits, cached in configs/ (2 s to compute)."""
+    import hashlib
+    import kinematics
+    key = hashlib.sha1(np.round(np.concatenate([q_ready, lo, hi, [floor]]), 5).tobytes()).hexdigest()[:12]
+    path = HERE / "configs/reach_band.json"
+    try:
+        cached = json.loads(path.read_text())
+        if cached.get("key") == key:
+            return cached
+    except (OSError, ValueError):
+        pass
+    print("Measuring where the arm can reach from the ready pose (once, ~2 s)...")
+    band = kinematics.reach_band(kin, q_ready, lo, hi, floor)
+    band["key"] = key
+    path.write_text(json.dumps(band) + "\n")
+    return band
 
 
 def ensure_model(name: str) -> Path:
@@ -482,7 +576,7 @@ def main() -> None:
 
     ready = {j: int(v) for j, v in json.loads(READY_FILE.read_text()).items()}
     bounds = joint_bounds(mapping, ready)
-    kin = q_ik = r0 = r0_elev = ik_lo = ik_hi = None
+    kin = q_ik = r0 = r0_elev = ik_lo = ik_hi = band = None
     reach_target = None
     if mode == "reach":
         import kinematics
@@ -493,6 +587,7 @@ def main() -> None:
         r0_elev = math.degrees(math.asin(float(r0_dir[2])))  # how far the gripper points down in ready
         ik_lo = kin.to_rad({j: bounds[j][0] for j in kinematics.ARM})
         ik_hi = kin.to_rad({j: bounds[j][1] for j in kinematics.ARM})
+        band = load_band(kin, q_ready, ik_lo, ik_hi, mapping["floor"])
     cap = open_camera(args.camera)
 
     bus = None
@@ -523,7 +618,7 @@ def main() -> None:
             r["scale_adjust"] = round(min(3.0, max(0.3, r.get("scale_adjust", 1.0)
                                                    * (1.15 if e.key in "+=" else 1 / 1.15))), 3)
             MAPPING_FILE.write_text(json.dumps(MAPPING, indent=2) + "\n")
-            print(f"Reach: robot moves {reach_scale(r, rng):.2f} cm per cm of your hand; saved.")
+            print(f"Reach: robot moves {reach_scale(r, rng, band):.2f} cm per cm of your hand; saved.")
         elif what == "mirror":
             MAPPING["mirror"] = not MAPPING.get("mirror", False)
             MAPPING_FILE.write_text(json.dumps(MAPPING, indent=2) + "\n")
@@ -559,13 +654,8 @@ def main() -> None:
     signal.signal(signal.SIGINT, lambda *_: state.update(quit=True))
     shown = None
 
-    if mode != "hand":
-        filters = {k: OneEuro(1.0, 0.004) for k in ["pan", "lift", "elbow", "pitch", "roll"]}
-        filters.update({k: OneEuro(1.0, 0.5) for k in ["hx", "hy", "hz", "gx", "gy", "gz"]})
-        filters["tilt"] = OneEuro(1.0, 0.004)
-    else:
-        filters = {k: OneEuro() for k in ["x", "y", "dist", "pitch", "twist"]}
-    filters["pinch"] = OneEuro(min_cutoff=2.0, beta=0.1)
+    filters = make_filters(mode)
+    backlash = {"target": Backlash(TARGET_BACKLASH), "tilt": Backlash(TILT_BACKLASH)}
     roll_gate, last_good = AngleGate(), {}
     neutral = None
     rng = load_range(mode)
@@ -630,6 +720,8 @@ def main() -> None:
             if raw is not None:
                 raw = steady(raw, last_good, roll_gate)
                 f = {k: filters[k](v, now) for k, v in raw.items()}
+                if mode == "reach":
+                    f = add_reach(f)
                 last_seen = now
                 if hand_i is not None:
                     pts = [(int(l.x * w), int(l.y * h)) for l in hands.hand_landmarks[hand_i]]
@@ -657,7 +749,8 @@ def main() -> None:
                     range_samples.append(d)
                 if mode == "reach":
                     want, q_new, reach_target = reach_targets(mapping, d, ready, kin, q_ik, r0, r0_elev, ik_lo, ik_hi,
-                                                              bounds, rng, mirror, hold=goal)
+                                                              bounds, rng, mirror, hold=goal, backlash=backlash,
+                                                              band=band)
                     if state["live"]:
                         q_ik = q_new
                 else:
@@ -666,8 +759,7 @@ def main() -> None:
                 last_sent = None
             if want is not None and state["live"] and seen:
                 dt = min(0.2, now - last_sent) if last_sent is not None else 0.05
-                goal = {j: goal[j] + int(max(-MAX_SPEED[j] * dt, min(MAX_SPEED[j] * dt, want[j] - goal[j])))
-                        for j in JOINTS}
+                goal = step_goal(goal, want, dt)
                 last_sent = now
                 if bus is not None:
                     try:
@@ -688,12 +780,13 @@ def main() -> None:
                     rng = fit_range(mode, range_samples)
                     print(f"Range saved to {range_file(mode).relative_to(HERE)}.")
                     if mode == "reach":
-                        for a, name in [("z", "forward/back"), ("x", "left/right"), ("y", "up/down")]:
-                            k = ("p" if "p" + a in rng else "h") + a
-                            span = rng[k][1] - rng[k][0]
-                            print(f"  {name:13s} you swept {span * 100:3.0f} cm"
-                                  + ("" if span >= MIN_SPAN["h" + a] else "  (too small, not used: sweep wider)"))
-                        print(f"  -> robot moves {reach_scale(mapping, rng):.2f} cm per cm of your hand, same every direction")
+                        for k, name, unit, mul in [("swing", "swing left/right", "deg", 1), ("out", "reach out/in", "cm", 100),
+                                                   ("height", "up/down", "cm", 100)]:
+                            span = rng[k][1] - rng[k][0] if k in rng else 0.0
+                            print(f"  {name:17s} you swept {span * mul:3.0f} {unit}"
+                                  + ("" if span >= MIN_SPAN[k] else "  (too small, not used: sweep wider)"))
+                        print(f"  -> base turns {swing_gain(mapping, rng):.1f} deg per deg you swing; gripper moves "
+                              f"{reach_scale(mapping, rng, band):.2f} cm per cm out/in and up/down")
                     p = rng.get("pinch", (0, 0))
                     if p[1] - p[0] < MIN_SPAN["pinch"]:
                         print("  pinch: not fully closed and opened during the sweep, so not used")
