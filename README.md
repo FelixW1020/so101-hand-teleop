@@ -2,6 +2,37 @@
 
 No leader arm, no depth sensor. The Mac's built-in FaceTime camera watches you, and the follower copies you.
 
+## Showcase
+
+**Official setup for now: commit `8d47ff0`, tag `official-2026-11-29`.** It's the setup of the run that felt most intuitive (session `20261129-023732`), and the cube pick-and-place trials below ran on it. Later experiments were dropped: bend-back tilt, tilt priority 1.5, clamping tilt to what the arm can reach. To get back to this setup: `git checkout official-2026-11-29`.
+
+![Cartoon replay of a cube pick: your arm and hand on the left, the robot on the right](media/latest_pick_cartoon.gif)
+
+*The cartoon above is redrawn from a session's log, not filmed:*
+- *Left: your shoulder, elbow, wrist and hand landmarks, as the camera saw them.*
+- *Right: the robot in side view, drawn from its measured joint positions, with a top view of the base turn.*
+- *The red ✕ is where your fingertips map to. The gripper label reads HOLDING when the gripper is told to close but the cube stops it.*
+
+![Your view and the overhead camera during the same pick](media/latest_pick_side_by_side.gif)
+
+### Trials
+
+All clips are re-timed to real speed. The recordings were written at the loop's ~12 fps into a 15 fps file, so the raw files play about 25% fast.
+
+| Trial | What happens | Videos |
+|---|---|---|
+| **Latest pick** (`20261129-032124`, 47 s, official setup) | Following starts at 10 s. The gripper closes on the cube at 27 s and holds it until 39 s while you carry it. | [side by side](media/latest_pick_side_by_side.mp4) · [you](media/latest_pick_you.mp4) · [overhead](media/latest_pick_overhead.mp4) · [cartoon](media/latest_pick_cartoon.mp4) |
+| **Phone video of another successful trial** (31 s, official setup) | Filmed from the side: the robot copying you, with the tracking window on the laptop. Audio removed. | [phone](media/phone_trial.mp4) |
+| **Smooth run** (`20261129-023732`, 120 s) | The session that felt intuitive. The official setup is this session's code and range. | [side by side](media/smooth_run_side_by_side.mp4) · [you](media/smooth_run_you.mp4) · [overhead](media/smooth_run_overhead.mp4) · [cartoon](media/smooth_run_cartoon.mp4) |
+| **First cube pick** (`20261129-022902`, 175 s, the setup before) | The first time the gripper picked the cube up. It closes on the cube at about 132 s, lifts it by 136 s and carries it toward the bin from 141 s. Its range was fitted from this session. | [side by side](media/cube_pick_side_by_side.mp4) · [you](media/cube_pick_you.mp4) · [overhead](media/cube_pick_overhead.mp4) · [cartoon](media/cube_pick_cartoon.mp4) |
+
+<p>
+<img src="media/cube_pick_side_by_side.gif" width="49%" alt="First cube pick: your view and the overhead camera">
+<img src="media/phone_trial.gif" width="24%" alt="Phone video of a trial">
+</p>
+
+There's no wrist-camera footage: the wrist camera isn't part of `--record`. `$PY tools/make_media.py` rebuilds everything in `media/` from `recordings/`, which aren't committed. Add a session to `SESSIONS` in the script to include it.
+
 **Reach mode (default): the gripper goes where your hand goes.** Copying joint angles leaves gaps, because your arm and the SO-101 are built differently:
 
 - Your shoulder swings three ways; the robot's base only turns.
