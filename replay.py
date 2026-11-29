@@ -27,7 +27,9 @@ HERE = Path(__file__).resolve().parent
 
 
 def main() -> None:
-    d = Path(sys.argv[1]) if len(sys.argv) > 1 else sorted((HERE / "recordings").iterdir())[-1]
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    fit = "--fit-range" in sys.argv  # use this session's own movement as the range sweep (as if r were redone)
+    d = Path(args[0]) if args else sorted((HERE / "recordings").iterdir())[-1]
     meta = json.loads((d / "meta.json").read_text())
     log = [json.loads(l) for l in (d / "log.jsonl").open()]
     m = ht.MAPPING["reach"]
@@ -42,6 +44,25 @@ def main() -> None:
     hi = kin.to_rad({j: bounds[j][1] for j in kinematics.ARM})
     side = ht.POSE_ARM[meta["side"]]
     band = ht.load_band(kin, q_ready, lo, hi, m["floor"])
+
+    def fit_session_range():
+        filters, gate, last_good, neutral, ln, smp = ht.make_filters("reach"), ht.AngleGate(), {}, None, None, []
+        for e in log:
+            if "pose_world" not in e or e["neutral"] is None:
+                continue
+            hw = e["hands_world"][e["hand_i"]] if e.get("hand_i") is not None else None
+            raw = ht.steady(ht.measure_arm([e["pose_world"][i] for i in side], hw, left=meta["side"] == "left"), last_good, gate)
+            f = ht.add_reach({k: filters[k](v, e["t"]) for k, v in raw.items()})
+            if e["neutral"] != ln:
+                ln, neutral = e["neutral"], dict(f)
+            if e["live"]:
+                smp.append(ht.offsets(f, neutral))
+        out = {}
+        for k in {k for s in smp for k in s}:
+            v = np.array([s[k] for s in smp if k in s])
+            out[k] = (float(np.percentile(v, 5)), float(np.percentile(v, 95)))
+        print("range from this session: out", np.round(out["out_abs"], 3), "height", np.round(out["height_abs"], 3))
+        return out
 
     def tip(goal):
         return kin.tip_and_dir(kin.to_rad(goal))[0]
@@ -80,6 +101,8 @@ def main() -> None:
                         asked, float(np.degrees(kin.elevation(kin.to_rad(goal))))))
         return out
 
+    if fit:
+        rng = fit_session_range()
     new = run()
     if not new:
         print(f"{d.name}: no frames where the robot was following (space never pressed?)")
@@ -128,6 +151,10 @@ def main() -> None:
               f"correlation {np.corrcoef(tl[:, 0], tl[:, 1])[0, 1]:.2f}")
     r = np.abs(np.diff([o[3] for o in new]))
     print(f"wrist roll goal jumps over 100 raw in one frame: {(r > 100).sum()}")
+    miss = np.array([np.linalg.norm(o[1] - o[2]) for o in new]) * 100
+    el = np.array([np.degrees(kin.to_rad(o[4])[2]) for o in new])
+    print(f"gripper short of its target: mean {miss.mean():.1f} cm, over 3 cm {np.mean(miss > 3) * 100:.0f}% of frames; "
+          f"elbow used {np.percentile(el, 5):.0f}..{np.percentile(el, 95):.0f} deg")
     print(f"lowest gripper target: {min(o[2][2] for o in new) * 100:.1f} cm (floor {m['floor'] * 100:.1f})")
 
 

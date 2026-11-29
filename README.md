@@ -83,7 +83,7 @@ Sit far enough back that your shoulder, elbow and hand are all in the picture. T
 | Key | Does |
 |---|---|
 | **c** | Centre: hold a comfortable pose and press c. That pose now means "ready pose". |
-| **r** | Range (once, after c): for 10 s, move as far as is comfortable every way: swing left and right, reach out and pull in, up and down, pinch shut and open wide. This sets the base turn per degree of your swing (the demos' 73° of base turn ÷ your swing, 1–2.5×). It also sets **one** scale for out/in and up/down (robot span ÷ your sweep, geometric mean, 0.3–2×), so the gripper's path keeps your hand's shape. Sweeps under 8 cm (15° for swing) are ignored. Twist stays 1:1. Saved in `configs/range_<mode>.json`. |
+| **r** | Range (once): for 10 s, move as far as is comfortable every way: swing left and right, reach out and pull in, up and down, pinch shut and open wide. Your lowest hand then puts the gripper on the floor and your highest at the top of its reach; your nearest and farthest span the reach band (farthest = `reach_fill`, 80%, of the way out, since the arm fully straight can't also tilt down). Out and height are measured from your shoulder, so the sweep stays valid when you press c again. Before, they were measured from c, and after a new c one session asked for the gripper past the arm's reach 80% of the time; the elbow sat straight and the gripper rarely got near the table. Swing sets the base turn per degree (the demos' 73° of base turn ÷ your swing, 1–2.5×). Twist stays 1:1. Saved in `configs/range_<mode>.json`. Without a sweep, the older from-c mapping with one scale is used. |
 | **1–6** | Reverse a direction if it's wrong. Reach mode: 1 left/right, 2 up/down, 3 forward/back, 4 tilt, 5 wrist roll, 6 gripper. Arm and hand modes: 1 base, 2 shoulder, 3 elbow, 4 wrist flex, 5 wrist roll, 6 gripper. Takes effect at once (the robot eases over) and is saved in `mapping.json`. |
 | **+ / -** | Reach mode: make the robot move more / less per cm of your hand (×1.15 per press). Saved. |
 | **m** | Mirror on/off. On, the robot moves like your reflection (it faces you); off, like your own arm (it faces the way you do). Flips base turn and wrist roll. Saved. |
@@ -99,7 +99,7 @@ To choose your own ready pose: `$PY hand_teleop.py --save-ready`, pose the robot
 - `session.mp4`: your view with the tracking drawn on, side by side with the overhead camera (`ROBOT_CAM`, default index 0, turned -90°)
 - `log.jsonl`: one line per frame with the raw MediaPipe landmarks, the measurements, the gripper target, the goal sent and the robot's actual joint positions
 
-`$PY replay.py` replays the newest recording through the current code and mapping, with no robot or camera. It prints how far the goals trailed your hand, how often the wrist roll jumped, and the lowest gripper target.
+`$PY replay.py` replays the newest recording through the current code and mapping, with no robot or camera. `--fit-range` uses the session's own movement as the range sweep, as if r had been redone. It prints how far the goals trailed your hand, how often the wrist roll jumped, and the lowest gripper target.
 
 ## What one camera gets wrong, and how it's handled
 

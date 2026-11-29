@@ -413,10 +413,25 @@ def reach_targets(m: dict, d: dict[str, float], ready: dict[str, int], kin, q: n
     theta0 = math.atan2(rel0[1], -rel0[0])            # 0 = straight ahead, + = toward the robot's right
     rad0 = float(np.hypot(*rel0))
     theta = theta0 + math.radians(swing_gain(m, rng) * s_right * d.get("swing", 0.0))
-    z = r0[2] + scale * s_up * d.get("height", 0.0)
-    z = min(max(z, m["floor"]), (band or {"z": [0.34]})["z"][-1])
-    rmin, rmax = band_limits(band, z)
-    rad = min(max(rad0 + scale * s_fwd * d.get("out", 0.0), rmin), rmax)
+    z_top = (band or {"z": [0.34]})["z"][-1]
+    sweep = swept(rng)
+    if sweep and "height_abs" in d and "out_abs" in d:
+        # Your range sweep (r) mapped onto the robot's whole reach: your lowest hand -> the floor, your
+        # highest -> the top of the band; your nearest -> the band's inner edge at that height,
+        # your farthest -> its outer edge. Measured from your shoulder, so pressing c again doesn't
+        # shift it. (From the c pose, a new c left the old sweep wrong: one session asked for the
+        # gripper past the arm's reach 80% of the time and rarely got it near the table.)
+        adj = m.get("scale_adjust", 1.0)
+        fz = 0.5 + adj * (_frac(d["height_abs"], sweep["height_abs"], s_up) - 0.5)
+        z = min(max(m["floor"] + fz * (z_top - m["floor"]), m["floor"]), z_top)
+        rmin, rmax = band_limits(band, z)
+        fr = 0.5 + adj * (_frac(d["out_abs"], sweep["out_abs"], s_fwd) - 0.5)
+        rad = min(max(rmin + fr * m.get("reach_fill", 1.0) * (rmax - rmin), rmin), rmax)
+    else:
+        z = r0[2] + scale * s_up * d.get("height", 0.0)
+        z = min(max(z, m["floor"]), z_top)
+        rmin, rmax = band_limits(band, z)
+        rad = min(max(rad0 + scale * s_fwd * d.get("out", 0.0), rmin), rmax)
     target = np.array([kin.pan_xy[0] - rad * math.cos(theta), kin.pan_xy[1] + rad * math.sin(theta), z])
     if backlash:
         target = backlash["target"](target)
@@ -443,8 +458,20 @@ def reach_targets(m: dict, d: dict[str, float], ready: dict[str, int], kin, q: n
     return out, q, target
 
 
-MIN_SPAN = {"out": 0.08, "height": 0.08, "swing": 15.0, "pinch": 0.3}  # sweeps smaller than this are ignored
+MIN_SPAN = {"out": 0.08, "height": 0.08, "out_abs": 0.08, "height_abs": 0.08, "swing": 15.0, "pinch": 0.3}  # sweeps smaller than this are ignored
 ROBOT_SWING = 73.0  # degrees of base turn the 55 block_to_bin demos used (1st-99th percentile)
+
+
+def swept(rng) -> dict | None:
+    """The out/height sweep from r, if it has both and they're big enough to use."""
+    if rng and all(k in rng and rng[k][1] - rng[k][0] >= MIN_SPAN[k] for k in ("out_abs", "height_abs")):
+        return rng
+    return None
+
+
+def _frac(v: float, span, sign: float) -> float:
+    f = (v - span[0]) / (span[1] - span[0])
+    return f if sign > 0 else 1 - f
 
 
 def swing_gain(m: dict, rng=None) -> float:
@@ -484,6 +511,8 @@ def offsets(f: dict[str, float], neutral: dict[str, float]) -> dict[str, float]:
             d["depth"] = v / neutral["dist"] - 1
         elif k in neutral:
             d[k] = (v - neutral[k] + 180) % 360 - 180 if k in ANGLES else v - neutral[k]
+        if k in ("out", "height"):
+            d[k + "_abs"] = v  # from your shoulder, not from the c pose: a range sweep stays valid after a new c
     return d
 
 
