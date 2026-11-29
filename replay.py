@@ -75,7 +75,7 @@ def main() -> None:
             dt = min(0.2, e["t"] - last) if last is not None else 0.05
             goal = ht.step_goal(goal, want, dt)
             last = e["t"]
-            asked = (r0_elev + m.get("wrist", 1) * off["flex"]) if "flex" in off else None
+            asked = (r0_elev + m.get("wrist", 1) * off["tilt"]) if "tilt" in off else None
             out.append((e["t"], tip(goal), target, want["wrist_roll"], goal,
                         asked, float(np.degrees(kin.elevation(kin.to_rad(goal))))))
         return out

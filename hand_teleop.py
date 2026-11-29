@@ -24,10 +24,10 @@ human arm and the SO-101 are built differently (your shoulder swings three ways,
 only turns; your arm is twice as long). Your hand's 3D offset from the centre pose, measured from
 your shoulder, moves the gripper tip the same way from the ready pose: forward is forward, down is
 down, scaled to the robot's size. Inverse kinematics on the SO-101 model (robot/so101_new_calib.urdf,
-kinematics.py) finds the joint angles. Bending your wrist down tilts the gripper down; forearm
+kinematics.py) finds the joint angles. Pointing your hand down tilts the gripper down; forearm
 twist turns the wrist; pinch closes the gripper. The gripper stays inside a box measured from the
 block_to_bin demos and never goes below the table floor (4.5 cm).
-Keys 1-3 reverse the left/right, up/down and forward/back directions; 4 reverses the wrist bend.
+Keys 1-3 reverse the left/right, up/down and forward/back directions; 4 reverses the tilt.
 
 ARM MODE (--mode arm). MediaPipe's pose model estimates your shoulder, elbow and wrist in 3D
 (metres) from the colour picture, and its hand model does the same for your hand. The SO-101 is
@@ -77,7 +77,7 @@ JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_ro
 FLIP_KEYS = {str(i + 1): j for i, j in enumerate(JOINTS)}  # keys 1-6 reverse one joint each
 ANGLES = {"pan", "twist", "roll", "swing"}            # wrap around at +-180
 MIRRORED = {"x", "pan", "twist", "roll"}     # left/right features: the m key flips them
-ABSOLUTE = {"pinch", "flex"}                 # used as they are, not as offsets from the centre pose (wrist bend: straight = 0)
+ABSOLUTE = {"pinch", "flex"}                 # used as they are, not as offsets from the centre pose
 
 # Fastest a goal may move, raw units per second (11.4 raw = 1 deg): ~50 deg/s for the arm. The
 # first version limited each frame to 14 raw, which at 12 fps was 15 deg/s and left the robot
@@ -421,12 +421,14 @@ def reach_targets(m: dict, d: dict[str, float], ready: dict[str, int], kin, q: n
     if backlash:
         target = backlash["target"](target)
     tilt = None
-    if "flex" in d:
-        # Wrist straight -> the gripper points as in the ready pose (37 deg down); bend it down 30 deg
-        # -> 30 deg further down. Absolute, not from the centre pose: a recording where c was
-        # pressed with the wrist bent back read every straight wrist as "bend down". On this arm the robot's own wrist is already bent ~90 deg down at
-        # ready (as in every demo pick), so the shoulder and elbow tip the forearm to do it.
-        t = float(backlash["tilt"]([d["flex"]])[0]) if backlash else d["flex"]
+    if "tilt" in d:
+        # The gripper points the way your hand points: hand as at c -> the ready pose's tilt (37 deg
+        # down); hand 50 deg further down -> straight down. Read from the hand model alone. The wrist
+        # bend (hand vs forearm) needs the pose model's forearm, whose depth was off by ~60 deg with
+        # the forearm upright (it read a straight wrist as bent back 60 deg, so the gripper pointed up).
+        # On this arm the robot's own wrist is already bent ~90 deg down at ready (as in every demo
+        # pick), so the shoulder and elbow tip the forearm to do it.
+        t = float(backlash["tilt"]([d["tilt"]])[0]) if backlash else d["tilt"]
         tilt = math.radians(min(89.0, max(-89.0, r0_elev + m.get("wrist", 1) * t)))
     # How much the wrist's tilt counts against position: tilt_priority cm of position error weigh
     # as much as 10 deg of tilt error. 4 cm (replayed sessions: tilt within ~10 deg of your wrist).
@@ -642,7 +644,7 @@ def main() -> None:
             if mode == "reach" and e.key in "1234":
                 if e.key == "4":
                     MAPPING["reach"]["wrist"] = -MAPPING["reach"].get("wrist", 1)
-                    print("Wrist bend reversed: bending your wrist down now tilts the gripper "
+                    print("Tilt reversed: pointing your hand down now tilts the gripper "
                           + ("down." if MAPPING["reach"]["wrist"] > 0 else "up."))
                 else:
                     name = {"1": "right", "2": "up", "3": "forward"}[e.key]
