@@ -44,7 +44,7 @@ apparent size, measured against its 3D size), tilt, twist like a dial, pinch.
 
 Joints, gains and directions are set in mapping.json (flip a sign if a joint moves the wrong way).
 Safety: every joint stays within `limit` of the ready pose and inside its calibrated end stops,
-goals move at most MAX_STEP per frame, torque is capped, and if you leave the picture the robot
+goals move at most MAX_SPEED per second, torque is capped, and if you leave the picture the robot
 holds still.
 """
 
@@ -79,7 +79,15 @@ ANGLES = {"pan", "twist", "roll"}            # wrap around at +-180
 MIRRORED = {"x", "pan", "twist", "roll"}     # left/right features: the m key flips them
 ABSOLUTE = {"pinch"}                          # used as it is, not as an offset from the centre pose
 
-MAX_STEP = 14          # raw units per frame (~30 frames/s -> ~37 deg/s at most)
+# Fastest a goal may move, raw units per second (11.4 raw = 1 deg): ~50 deg/s for the arm. The
+# first version limited each frame to 14 raw, which at 12 fps was 15 deg/s and left the robot
+# 1-2 s behind your hand.
+MAX_SPEED = {"shoulder_pan": 570, "shoulder_lift": 570, "elbow_flex": 570, "wrist_flex": 680,
+             "wrist_roll": 570, "gripper": 2000}
+UNSURE_BACK = -0.4     # hand direction this much toward you: a depth flip, not a real pose
+UNSURE_TWIST = 0.8     # hand pointing this straight at (or away from) the camera: twist is ambiguous
+ROLL_JUMP = 40         # deg: a forearm-twist reading this far from the last is a glitch unless it lasts
+ROLL_CONFIRM = 4       # frames a big change must persist before it counts
 TORQUE = 700           # 70% torque while following: enough to hold, gentler if it hits something
 LOST_AFTER = 0.3       # seconds without tracking before the robot holds
 HFOV_DEG = 68.0        # FaceTime camera field of view, only used to print hand depth in cm
@@ -94,6 +102,29 @@ BONES = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9),
          (11, 12), (9, 13), (13, 14), (14, 15), (15, 16), (13, 17), (0, 17), (17, 18), (18, 19), (19, 20)]
 # MediaPipe pose landmark numbers (shoulder, elbow, wrist) for each side of the body
 POSE_ARM = {"right": (12, 14, 16), "left": (11, 13, 15)}
+
+
+class AngleGate:
+    """Forearm twist from one camera glitches: the palm's facing direction can flip for a frame or
+    two (32 jumps of over 40 deg in one 40 s session), and the wrist spun after each one. This
+    unwraps the angle so it never jumps at +-180, and ignores a big jump unless it lasts
+    ROLL_CONFIRM frames (a real, fast twist does)."""
+
+    def __init__(self):
+        self.value, self.pending = None, 0
+
+    def __call__(self, x: float) -> float:
+        if self.value is None:
+            self.value = x
+            return x
+        x = self.value + (x - self.value + 180) % 360 - 180
+        if abs(x - self.value) <= ROLL_JUMP:
+            self.value, self.pending = x, 0
+        else:
+            self.pending += 1
+            if self.pending >= ROLL_CONFIRM:
+                self.value, self.pending = x, 0
+        return self.value
 
 
 class OneEuro:
@@ -170,17 +201,47 @@ def measure_arm(pose_world, hand_world) -> dict[str, float]:
     if hand_world is not None:
         q = np.array([body(v) for v in hand_world])
         hand_dir = q[MIDDLE_MCP] - q[WRIST]
-        out["tilt"] = elevation(hand_dir)                                 # hand pointing up(+)/down(-), deg
-        out["pitch"] = elevation(hand_dir) - elevation(fore)              # wrist bend, + = hand up
+        toward_camera = float(unit(hand_dir)[2])
+        # One camera can't always tell which way the hand's depth goes. Two failure cases, seen in
+        # recordings: the model says the hand points back at you (it never does while reaching),
+        # and with the hand pointing at the camera it flips between palm-up and palm-down. In those
+        # frames the angle readings are None, and the caller keeps the last good value.
+        flipped = toward_camera < UNSURE_BACK
+        out["tilt"] = None if flipped else elevation(hand_dir)            # hand pointing up(+)/down(-), deg
+        out["pitch"] = None if flipped else elevation(hand_dir) - elevation(fore)  # wrist bend, + = hand up
         # Forearm twist: the palm's facing direction, measured around the forearm axis.
         axis = unit(fore)
         normal = np.cross(q[INDEX_MCP] - q[WRIST], q[PINKY_MCP] - q[WRIST])
         n = unit(normal - np.dot(normal, axis) * axis)
         ref = np.array([0.0, 1.0, 0.0]) - axis[1] * axis                  # "up", square to the forearm
         ref = unit(ref) if np.linalg.norm(ref) > 0.2 else unit(np.array([0.0, 0.0, 1.0]) - axis[2] * axis)
-        out["roll"] = math.degrees(math.atan2(float(np.dot(np.cross(ref, n), axis)), float(np.dot(ref, n))))
+        out["roll"] = (None if flipped or abs(toward_camera) > UNSURE_TWIST else
+                       math.degrees(math.atan2(float(np.dot(np.cross(ref, n), axis)), float(np.dot(ref, n)))))
         out["pinch"] = pinch_of(q)
+        # Where you'd grip: between thumb tip and index tip, from the wrist. This is the human
+        # version of the jaw tips, which is what the robot places. Following the wrist alone
+        # missed the ~8 cm your fingertips drop when you tilt your hand down onto something.
+        grip = (q[THUMB_TIP] + q[INDEX_TIP]) / 2 - q[WRIST]
+        for k, v in zip(("gx", "gy", "gz"), grip):
+            out[k] = None if flipped else float(v)
     return out
+
+
+def steady(raw: dict, last: dict, roll_gate: "AngleGate") -> dict:
+    """Fill in angle readings measure_arm couldn't trust this frame with the last good ones."""
+    for k in ("tilt", "pitch", "roll", "gx", "gy", "gz"):
+        if k not in raw:
+            continue
+        if raw[k] is None:
+            if k in last:
+                raw[k] = last[k]
+            else:
+                del raw[k]
+            continue
+        if k == "roll":
+            raw[k] = roll_gate(raw[k])
+        last[k] = raw[k]
+    return raw
 
 
 def joint_bounds(mapping: dict, ready: dict[str, int]) -> dict[str, tuple[int, int]]:
@@ -213,7 +274,11 @@ def load_range(mode: str) -> dict[str, tuple[float, float]] | None:
 def fit_range(mode: str, samples: list[dict[str, float]]) -> dict[str, tuple[float, float]]:
     """Your comfortable reach each way (5th-95th percentile, so one glitchy frame doesn't count)."""
     rng = {}
-    for k in samples[0]:
+    for smp in samples:  # fingertip position = wrist + wrist-to-fingertips (what reach mode follows)
+        for a in "xyz":
+            if "h" + a in smp and "g" + a in smp:
+                smp["p" + a] = smp["h" + a] + smp["g" + a]
+    for k in {k for smp in samples for k in smp}:
         v = np.array([s[k] for s in samples if k in s])
         rng[k] = (float(np.percentile(v, 5)), float(np.percentile(v, 95)))
     range_file(mode).write_text(json.dumps(rng, indent=2) + "\n")
@@ -275,7 +340,8 @@ def reach_targets(m: dict, d: dict[str, float], ready: dict[str, int], kin, q: n
     for k, name, axis in REACH_AXES:
         s = m["axes"][name] * (-1.0 if (mirror and name == "right") else 1.0)
         signs[name] = s
-        target = target + axis * scale * s * d[k]
+        # wrist position plus the wrist-to-fingertips offset = where your fingertips are
+        target = target + axis * scale * s * (d[k] + d.get("g" + k[1], 0.0))
     target = np.clip(target, box_lo, box_hi)
     target[2] = max(target[2], m["floor"])
     tilt = None
@@ -299,16 +365,24 @@ MIN_SPAN = {"hx": 0.08, "hy": 0.08, "hz": 0.08, "pinch": 0.3}  # sweeps smaller 
 def reach_scale(m: dict, rng=None) -> float:
     """One scale for all directions, so the gripper's path has the same shape as your hand's.
     From the range sweep: for each axis, robot box size / your sweep size; take their geometric
-    mean (so no single short sweep dominates), kept within 0.3x..1.2x. Without a sweep: m["scale"]."""
+    mean (so no single short sweep dominates), kept within 0.3x..2x. Without a sweep: m["scale"].
+    Then times m["scale_adjust"], set live with the + and - keys."""
+    return m.get("scale_adjust", 1.0) * _fitted_scale(m, rng)
+
+
+def _fitted_scale(m: dict, rng=None) -> float:
     if not rng:
         return m["scale"]
     span = np.array(m["box"]["max"]) - np.array(m["box"]["min"])
-    robot = {"hx": span[1], "hy": span[2], "hz": span[0]}
-    ratios = [robot[k] / (rng[k][1] - rng[k][0]) for k in robot
-              if k in rng and rng[k][1] - rng[k][0] >= MIN_SPAN[k]]
+    robot = {"x": span[1], "y": span[2], "z": span[0]}
+    ratios = []
+    for a in robot:
+        k = ("p" if "p" + a in rng else "h") + a   # fingertip sweep if recorded, else wrist
+        if k in rng and rng[k][1] - rng[k][0] >= MIN_SPAN["h" + a]:
+            ratios.append(robot[a] / (rng[k][1] - rng[k][0]))
     if not ratios:
         return m["scale"]
-    return float(min(1.2, max(0.3, math.exp(sum(math.log(r) for r in ratios) / len(ratios)))))
+    return float(min(2.0, max(0.3, math.exp(sum(math.log(r) for r in ratios) / len(ratios)))))
 
 
 def offsets(f: dict[str, float], neutral: dict[str, float]) -> dict[str, float]:
@@ -398,7 +472,7 @@ def main() -> None:
     hand_model = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
         base_options=BaseOptions(model_asset_path=str(ensure_model("hand"))),
         running_mode=vision.RunningMode.VIDEO, num_hands=1 if mode == "hand" else 2,
-        min_hand_detection_confidence=0.6, min_tracking_confidence=0.6))
+        min_hand_detection_confidence=0.4, min_tracking_confidence=0.4))
     pose_model = None
     if mode != "hand":
         pose_model = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
@@ -444,6 +518,12 @@ def main() -> None:
         what = keys.get(e.key)
         if what == "live":
             state["live"] = not state["live"]
+        elif e.key in ("+", "=", "-", "_") and mode == "reach":
+            r = MAPPING["reach"]
+            r["scale_adjust"] = round(min(3.0, max(0.3, r.get("scale_adjust", 1.0)
+                                                   * (1.15 if e.key in "+=" else 1 / 1.15))), 3)
+            MAPPING_FILE.write_text(json.dumps(MAPPING, indent=2) + "\n")
+            print(f"Reach: robot moves {reach_scale(r, rng):.2f} cm per cm of your hand; saved.")
         elif what == "mirror":
             MAPPING["mirror"] = not MAPPING.get("mirror", False)
             MAPPING_FILE.write_text(json.dumps(MAPPING, indent=2) + "\n")
@@ -481,15 +561,17 @@ def main() -> None:
 
     if mode != "hand":
         filters = {k: OneEuro(1.0, 0.004) for k in ["pan", "lift", "elbow", "pitch", "roll"]}
-        filters.update({k: OneEuro(1.0, 0.5) for k in ["hx", "hy", "hz"]})
+        filters.update({k: OneEuro(1.0, 0.5) for k in ["hx", "hy", "hz", "gx", "gy", "gz"]})
         filters["tilt"] = OneEuro(1.0, 0.004)
     else:
         filters = {k: OneEuro() for k in ["x", "y", "dist", "pitch", "twist"]}
     filters["pinch"] = OneEuro(min_cutoff=2.0, beta=0.1)
+    roll_gate, last_good = AngleGate(), {}
     neutral = None
     rng = load_range(mode)
     range_until, range_samples = None, []
     last_seen = 0.0
+    last_sent = None
     t_start = time.perf_counter()
     last_ts = -1
     focal = None
@@ -546,6 +628,7 @@ def main() -> None:
 
             f = None
             if raw is not None:
+                raw = steady(raw, last_good, roll_gate)
                 f = {k: filters[k](v, now) for k, v in raw.items()}
                 last_seen = now
                 if hand_i is not None:
@@ -579,8 +662,13 @@ def main() -> None:
                         q_ik = q_new
                 else:
                     want = targets(mapping, d, ready, bounds, rng, mirror, hold=goal)
+            if not (want is not None and state["live"] and seen):
+                last_sent = None
             if want is not None and state["live"] and seen:
-                goal = {j: goal[j] + int(max(-MAX_STEP, min(MAX_STEP, want[j] - goal[j]))) for j in JOINTS}
+                dt = min(0.2, now - last_sent) if last_sent is not None else 0.05
+                goal = {j: goal[j] + int(max(-MAX_SPEED[j] * dt, min(MAX_SPEED[j] * dt, want[j] - goal[j])))
+                        for j in JOINTS}
+                last_sent = now
                 if bus is not None:
                     try:
                         bus.sync_write("Goal_Position", goal, normalize=False)
@@ -600,10 +688,11 @@ def main() -> None:
                     rng = fit_range(mode, range_samples)
                     print(f"Range saved to {range_file(mode).relative_to(HERE)}.")
                     if mode == "reach":
-                        for k, name in [("hz", "forward/back"), ("hx", "left/right"), ("hy", "up/down")]:
+                        for a, name in [("z", "forward/back"), ("x", "left/right"), ("y", "up/down")]:
+                            k = ("p" if "p" + a in rng else "h") + a
                             span = rng[k][1] - rng[k][0]
                             print(f"  {name:13s} you swept {span * 100:3.0f} cm"
-                                  + ("" if span >= MIN_SPAN[k] else "  (too small, not used: sweep wider)"))
+                                  + ("" if span >= MIN_SPAN["h" + a] else "  (too small, not used: sweep wider)"))
                         print(f"  -> robot moves {reach_scale(mapping, rng):.2f} cm per cm of your hand, same every direction")
                     p = rng.get("pinch", (0, 0))
                     if p[1] - p[0] < MIN_SPAN["pinch"]:
