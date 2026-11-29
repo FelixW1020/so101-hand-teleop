@@ -211,15 +211,6 @@ def elevation(v: np.ndarray) -> float:
     return math.degrees(math.atan2(v[1], math.hypot(v[0], v[2])))
 
 
-def hand_tilt(v: np.ndarray) -> float:
-    """How far the hand points up, deg: 0 forward, 90 straight up, over 90 bent back past vertical
-    (toward you), negative down. Plain elevation can't tell forward from back: with the forearm
-    upright and the hand ~70 deg up, bending the wrist back past vertical read as tilting down, so
-    the gripper went down. Sideways counts as forward, so a hand pointing sideways doesn't jump."""
-    u = unit(v)
-    return math.degrees(math.atan2(u[1], u[2] + abs(u[0])))
-
-
 def pinch_of(q: np.ndarray) -> float:
     palm = np.linalg.norm(q[MIDDLE_MCP] - q[WRIST])
     gap = np.linalg.norm(q[THUMB_TIP] - q[INDEX_TIP]) / max(palm, 1e-4)
@@ -264,10 +255,8 @@ def measure_arm(pose_world, hand_world, left: bool = False) -> dict[str, float]:
         # recordings: the model says the hand points back at you (it never does while reaching),
         # and with the hand pointing at the camera it flips between palm-up and palm-down. In those
         # frames the angle readings are None, and the caller keeps the last good value.
-        # Pointing back with the hand low is the glitch; pointing back with the hand high is a wrist
-        # bent back (forearm upright), which is real.
-        flipped = toward_camera < UNSURE_BACK and unit(hand_dir)[1] < 0.3
-        out["tilt"] = None if flipped else hand_tilt(hand_dir)            # hand pointing up(+)/down(-), deg
+        flipped = toward_camera < UNSURE_BACK
+        out["tilt"] = None if flipped else elevation(hand_dir)            # hand pointing up(+)/down(-), deg
         out["pitch"] = None if flipped else elevation(hand_dir) - elevation(fore)  # wrist bend, + = hand up
         # Forearm twist: the palm's facing direction, measured around the forearm axis.
         axis = unit(fore)
@@ -307,10 +296,6 @@ def steady(raw: dict, last: dict, roll_gate: "AngleGate") -> dict:
             continue
         if k == "roll":
             raw[k] = roll_gate(raw[k])
-        elif k == "tilt":
-            # The hand model's depth can flip for a frame or two; with tilt now telling forward
-            # from back, that reads as a 50-90 deg jump. Same rule as twist: a big jump must last.
-            raw[k] = last.setdefault("_tilt_gate", AngleGate())(raw[k])
         last[k] = raw[k]
     return raw
 

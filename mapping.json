@@ -34,7 +34,7 @@
     },
     "swing_gain": 1.5,
     "wrist": 1,
-    "tilt_priority": 1.5,
+    "tilt_priority": 3.0,
     "reach_fill": 0.8
   },
   "arm": {
