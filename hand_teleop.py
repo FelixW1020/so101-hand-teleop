@@ -90,8 +90,9 @@ MAX_SPEED = {"shoulder_pan": 570, "shoulder_lift": 570, "elbow_flex": 570, "wris
 SMOOTH = {"side": (0.8, 1.0), "depth": (0.4, 0.5), "tilt": (0.6, 0.004)}
 TARGET_BACKLASH = 0.006
 TILT_BACKLASH = 4.0
-GOAL_EASE = 0.12
+GOAL_EASE = 0.08
 IK_STEP_DEG = 6.0      # the solver may move each joint at most this far per frame: no jumping to another pose
+MIN_DOWN = 15.0        # the gripper is kept where it can point at least this many degrees down
 UNSURE_BACK = -0.4     # hand direction this much toward you: a depth flip, not a real pose
 UNSURE_TWIST = 0.8     # hand pointing this straight at (or away from) the camera: twist is ambiguous
 ROLL_JUMP = 40         # deg: a forearm-twist reading this far from the last is a glitch unless it lasts
@@ -392,6 +393,16 @@ def add_reach(f: dict[str, float]) -> dict[str, float]:
     return f
 
 
+def tilt_limits(band: dict | None, r: float, z: float) -> tuple[float, float]:
+    """Steepest-down and highest gripper tilt (deg) reachable at radius r, height z (band["tilt"],
+    from kinematics.tilt_range). Near the table these are nearly equal: there the place fixes the tilt."""
+    tr = (band or {}).get("tilt")
+    if not tr:
+        return -89.0, 89.0
+    rows = [(float(np.interp(r, rr, dn)), float(np.interp(r, rr, up))) for rr, dn, up in zip(tr["r"], tr["down"], tr["up"])]
+    return (float(np.interp(z, tr["z"], [a for a, _ in rows])), float(np.interp(z, tr["z"], [b for _, b in rows])))
+
+
 def band_limits(band: dict | None, z: float) -> tuple[float, float]:
     if not band:
         return 0.13, 0.38
@@ -429,7 +440,10 @@ def reach_targets(m: dict, d: dict[str, float], ready: dict[str, int], kin, q: n
         # On this arm the robot's own wrist is already bent ~90 deg down at ready (as in every demo
         # pick), so the shoulder and elbow tip the forearm to do it.
         t = float(backlash["tilt"]([d["tilt"]])[0]) if backlash else d["tilt"]
-        tilt = math.radians(min(89.0, max(-89.0, r0_elev + m.get("wrist", 1) * t)))
+        # Ask only for a tilt the arm can give at this place (tilt_limits): asking for more made the
+        # solver pull the gripper 5-10 cm away from your hand to get closer to it.
+        t_dn, t_up = tilt_limits(band, rad, z)
+        tilt = math.radians(min(t_up, max(t_dn, r0_elev + m.get("wrist", 1) * t)))
     # How much the wrist's tilt counts against position: tilt_priority cm of position error weigh
     # as much as 10 deg of tilt error. 4 cm (replayed sessions: tilt within ~10 deg of your wrist).
     w_tilt = (m.get("tilt_priority", 2.0) / 100 / math.radians(10)) ** 2
@@ -488,20 +502,26 @@ def offsets(f: dict[str, float], neutral: dict[str, float]) -> dict[str, float]:
 
 
 def load_band(kin, q_ready, lo, hi, floor) -> dict:
-    """kinematics.reach_band for this ready pose and these limits, cached in configs/ (2 s to compute)."""
+    """kinematics.reach_band and tilt_range for this ready pose and these limits, cached in configs/ (~10 s to compute)."""
     import hashlib
     import kinematics
     key = hashlib.sha1(np.round(np.concatenate([q_ready, lo, hi, [floor]]), 5).tobytes()).hexdigest()[:12]
     path = HERE / "configs/reach_band.json"
     try:
         cached = json.loads(path.read_text())
-        if cached.get("key") == key:
+        if cached.get("key") == key and "tilt" in cached and cached.get("min_down") == MIN_DOWN:
             return cached
     except (OSError, ValueError):
         pass
-    print("Measuring where the arm can reach from the ready pose (once, ~2 s)...")
+    print("Measuring where the arm can reach from the ready pose, and how it can tilt there (once, ~10 s)...")
     band = kinematics.reach_band(kin, q_ready, lo, hi, floor)
-    band["key"] = key
+    band["tilt"] = kinematics.tilt_range(kin, q_ready, lo, hi, band)
+    # Far out and high up, the arm can only point the gripper level or up: no use for picking.
+    # Keep the gripper where it can point at least MIN_DOWN deg down.
+    for i, (rs, dn) in enumerate(zip(band["tilt"]["r"], band["tilt"]["down"])):
+        ok = [r for r, d in zip(rs, dn) if d <= -MIN_DOWN]
+        band["rmax"][i] = round(max(min(band["rmax"][i], max(ok)), band["rmin"][i]) if ok else band["rmin"][i], 3)
+    band["key"], band["min_down"] = key, MIN_DOWN
     path.write_text(json.dumps(band) + "\n")
     return band
 
