@@ -51,12 +51,15 @@ def parser() -> argparse.ArgumentParser:
 def quiet_native_logs() -> None:
     """MediaPipe's C++ side prints warnings all the time. Send the process's stderr nowhere, but keep Python's own
     errors on the terminal."""
-    sys.stderr.flush()
-    keep = os.dup(2)
-    nowhere = os.open(os.devnull, os.O_WRONLY)
-    os.dup2(nowhere, 2)
-    os.close(nowhere)
-    sys.stderr = os.fdopen(keep, "w", buffering=1)
+    try:
+        sys.stderr.flush()
+        keep = os.dup(2)
+        nowhere = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(nowhere, 2)
+        os.close(nowhere)
+        sys.stderr = os.fdopen(keep, "w", buffering=1)
+    except OSError:
+        pass  # no stderr to silence; the noise is better than a crash
 
 
 def main(argv: list[str] | None = None) -> None:

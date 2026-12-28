@@ -261,7 +261,15 @@ def run(settings: Settings, mode: str = "reach", side: str | None = None, camera
                            "7.4 V motors, 12 V for 12 V motors.")
         tell("Getting the tracking ready...")
         tracker = Tracker(mode, settings.models)
-        eye = open_camera(settings.get("camera") if camera is None else camera)
+        index = settings.get("camera") if camera is None else camera
+        try:
+            eye = open_camera(index)
+        except CameraError:
+            eye = next_camera(index)  # the configured one failed: try the others before giving up
+            if eye is None:
+                raise
+            tell(f"Camera {index} didn't work; using camera {eye.index} instead.")
+            settings.set("camera", eye.index)
         controller = Controller(mode, side, settings.all, settings.get("ready"), arm.calibration,
                                 swept_range=settings.load_range(mode),
                                 band_cache=settings.folder / "reach_band_sim.json" if sim else settings.band)

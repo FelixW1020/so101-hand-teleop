@@ -40,4 +40,8 @@ the robot.
 - **One of the twelve was in the original code too:** when the camera lost the hand but not the arm, the target jumped from the
   fingertips to the wrist, typically 11 cm and mostly down. The recordings have 123 such moments.
 - **The matplotlib window became an OpenCV one**, and the two tracking models run side by side. 12 pictures per second became 30.
+- **Hand mode now honours `--side`.** It tracked whichever hand the model returned first, so a left-hander (or anyone with both
+  hands up) could be followed by the wrong one. The hand model reports left/right, so both hands are kept and yours is picked.
+- **First run is more forgiving:** if the saved camera doesn't work, the others are tried before giving up; two recordings in the
+  same second no longer collide; silencing MediaPipe's log can't crash a terminal with no stderr.
 - **Still to do:** move a real arm with the new driver, and hear from someone with a 5 V arm, Windows or Linux.

@@ -42,8 +42,16 @@ def _plain(o):
 
 class Recorder:
     def __init__(self, folder: Path, meta: dict, robot_camera: int | None = None, rotate: int = 0):
-        self.folder = folder / datetime.now().strftime("%Y%m%d-%H%M%S")
-        self.folder.mkdir(parents=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        for n in range(1, 100):  # two runs in the same second don't share a folder
+            try:
+                self.folder = folder / (stamp if n == 1 else f"{stamp}-{n}")
+                self.folder.mkdir(parents=True)
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise FileExistsError(f"Too many recordings named {stamp} in {folder}")
         (self.folder / "meta.json").write_text(json.dumps(meta, indent=2, default=_plain) + "\n")
         self.log = (self.folder / "log.jsonl").open("w")
         self.camera = Camera(robot_camera, 640, 480) if robot_camera is not None else None

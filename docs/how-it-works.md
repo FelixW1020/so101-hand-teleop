@@ -44,7 +44,8 @@ program ask for points past the arm's reach 80% of the time.
 
 `--mode arm` copies your joint angles one by one: swinging your arm turns the base, raising your upper arm lifts the shoulder, and
 so on. `--mode hand` needs only your hand in the picture: left/right and up/down steer, and the distance comes from how large your
-palm looks. Both know nothing of heights, so joints that would take the gripper below the floor simply wait.
+palm looks. With both hands showing, `--side` picks yours by its handedness. Both know nothing of heights, so joints that would
+take the gripper below the floor simply wait.
 
 ## What one camera gets wrong
 

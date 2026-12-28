@@ -243,6 +243,7 @@ class Seen(NamedTuple):
     pose_world: list | None    # the same points in metres
     hands_image: list          # one list of 21 points per hand
     hands_world: list
+    hands_side: tuple = ()     # "left"/"right"/"" per hand: the subject's own hands (the picture isn't mirrored)
 
 
 def nearest_hand(seen: Seen, side: str) -> int | None:
@@ -256,10 +257,22 @@ def nearest_hand(seen: Seen, side: str) -> int | None:
     return found
 
 
+def _hand_for(seen: Seen, side: str) -> int:
+    """Which tracked hand is yours. Handedness tells left from right even with both hands in view;
+    without it, the first one, as before."""
+    for i, s in enumerate(seen.hands_side):
+        if s == side:
+            return i
+    return 0
+
+
 def measure(seen: Seen, mode: str, side: str) -> tuple[dict | None, int | None]:
     """The raw measurements in one picture (None if you aren't in it), and which hand was used."""
     if mode == "hand":
-        return (measure_hand(seen.hands_image[0], seen.hands_world[0]), 0) if seen.hands_image else (None, None)
+        if not seen.hands_image:
+            return None, None
+        hand = _hand_for(seen, side)
+        return measure_hand(seen.hands_image[hand], seen.hands_world[hand]), hand
     points = POSE_ARM[side]
     if seen.pose_image is None or min(seen.pose_image[i][3] for i in points) < MIN_VISIBLE:
         return None, None
@@ -310,7 +323,7 @@ class Tracker:
         self._image = lambda rgb: mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
         self.hands = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(model_file("hand", model_folder))),
-            running_mode=vision.RunningMode.VIDEO, num_hands=1 if mode == "hand" else 2,
+            running_mode=vision.RunningMode.VIDEO, num_hands=2,
             min_hand_detection_confidence=0.4, min_tracking_confidence=0.4))
         self.pose = None
         if mode != "hand":
@@ -330,9 +343,14 @@ class Tracker:
         pose = pending.result() if pending else None
         found = pose is not None and bool(pose.pose_landmarks)
         points = lambda landmarks: [[p.x, p.y, p.z] for p in landmarks]  # noqa: E731
+        sides = []
+        for classifications in hands.handedness or []:
+            best = max(classifications, key=lambda c: c.score, default=None)
+            sides.append((best.category_name or "").lower() if best else "")
         return Seen([[p.x, p.y, p.z, p.visibility] for p in pose.pose_landmarks[0]] if found else None,
                     points(pose.pose_world_landmarks[0]) if found else None,
-                    [points(h) for h in hands.hand_landmarks], [points(h) for h in hands.hand_world_landmarks])
+                    [points(h) for h in hands.hand_landmarks], [points(h) for h in hands.hand_world_landmarks],
+                    tuple(sides))
 
     def close(self) -> None:
         self.pool.shutdown()
