@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import shutil
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -271,22 +272,31 @@ def model_file(name: str, folder: Path) -> Path:
     """The model's file, downloaded the first time it's needed (14 MB in all)."""
     address, digest = MODELS[name]
     path = folder / address.rsplit("/", 1)[1]
-    if path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+
+    def good(file: Path) -> bool:
+        return file.exists() and hashlib.sha256(file.read_bytes()).hexdigest() == digest
+
+    if good(path):
         return path
     folder.mkdir(parents=True, exist_ok=True)
     print(f"Downloading the {name} tracking model...")
-    part = path.with_suffix(".part")
+    part = folder / f"{path.stem}.{os.getpid()}.part"  # its own file, in case another copy is downloading too
     try:
         with urllib.request.urlopen("https://storage.googleapis.com/mediapipe-models/" + address, timeout=30) as r:
             with part.open("wb") as f:
                 shutil.copyfileobj(r, f)
+        if not good(part):
+            raise RuntimeError(f"The {name} model didn't download correctly. Try again.")
+        try:
+            part.replace(path)
+        except PermissionError:  # Windows: another copy got there first and is using it
+            if not good(path):
+                raise
     except OSError as e:
         raise RuntimeError(f"Couldn't download the {name} model ({e}). It is needed once; check the internet "
                            "connection and try again.") from e
-    if hashlib.sha256(part.read_bytes()).hexdigest() != digest:
-        part.unlink()
-        raise RuntimeError(f"The {name} model didn't download correctly. Try again.")
-    part.replace(path)
+    finally:
+        part.unlink(missing_ok=True)
     return path
 
 
