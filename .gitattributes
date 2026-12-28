@@ -1,0 +1,8 @@
+* text=auto eol=lf
+# Leave these out of the zip that `uv tool install` downloads
+docs/media export-ignore
+tests export-ignore
+.github export-ignore
+*.gif binary
+*.gz binary
+*.jpg binary

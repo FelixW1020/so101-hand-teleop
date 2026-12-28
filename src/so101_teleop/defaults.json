@@ -1,0 +1,42 @@
+{
+  "side": "right",
+  "camera": 0,
+  "mirror": false,
+  "ready": {
+    "shoulder_pan": 0,
+    "shoulder_lift": -70.4,
+    "elbow_flex": -61.4,
+    "wrist_flex": -88,
+    "wrist_roll": 0,
+    "gripper": 24
+  },
+  "reach": {
+    "scale": 1.0,
+    "scale_adjust": 1.0,
+    "swing_gain": 1.5,
+    "reach_fill": 0.8,
+    "floor": 0.045,
+    "wrist": 1,
+    "tilt_priority": 3.0,
+    "axes": {"right": 1, "up": 1, "forward": 1},
+    "box": {"min": [-0.32, -0.2, 0.045], "max": [-0.05, 0.27, 0.36]},
+    "wrist_roll": {"from": "roll", "gain": 11.4, "limit": 570},
+    "gripper": {"from": "pinch", "closed": 3, "open": 45}
+  },
+  "arm": {
+    "shoulder_pan": {"from": "pan", "gain": 11.4, "limit": 700},
+    "shoulder_lift": {"from": "lift", "gain": -11.4, "limit": 600},
+    "elbow_flex": {"from": "elbow", "gain": 11.4, "limit": 700},
+    "wrist_flex": {"from": "pitch", "gain": 11.4, "limit": 600},
+    "wrist_roll": {"from": "roll", "gain": 11.4, "limit": 570},
+    "gripper": {"from": "pinch", "closed": 3, "open": 45}
+  },
+  "hand": {
+    "shoulder_pan": {"from": "x", "gain": -1900, "limit": 700},
+    "shoulder_lift": {"from": "depth", "gain": -1500, "limit": 600},
+    "elbow_flex": {"from": "y", "gain": 2000, "limit": 700},
+    "wrist_flex": {"from": "pitch", "gain": 10, "limit": 600},
+    "wrist_roll": {"from": "twist", "gain": -11.4, "limit": 570},
+    "gripper": {"from": "pinch", "closed": 3, "open": 45}
+  }
+}

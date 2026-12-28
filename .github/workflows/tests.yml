@@ -1,0 +1,47 @@
+name: tests
+
+on:
+  push:
+    branches: [main, open-source]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.10", "3.13"]
+    env:
+      SO101_TELEOP_MODELS: ${{ github.workspace }}/models
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/cache@v4
+        with:
+          path: models
+          key: mediapipe-models-1
+      - name: Graphics libraries MediaPipe and OpenCV need
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq libgl1 libegl1 libgles2
+      - name: Install the package the way a user does
+        run: |
+          uv build --wheel
+          uv tool install --find-links dist so101-hand-teleop
+          uv tool run --from so101-hand-teleop --find-links dist so101-teleop --version
+      - name: Lint
+        run: uv run --isolated ruff check src tests
+      - name: Test
+        run: uv run --isolated pytest -n 3 --durations=5

@@ -1,6 +1,12 @@
 __pycache__/
 *.pyc
 .DS_Store
+.venv/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# local: tracking models and recordings
 models/
 recordings/
-configs/reach_band.json
+so101-recordings/
