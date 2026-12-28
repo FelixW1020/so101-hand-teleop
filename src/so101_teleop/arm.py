@@ -28,7 +28,9 @@ SPEED = 400             # raw per second (~35 deg/s) for the slow moves to and f
 MIN_TIME = 1.5          # seconds, even for small moves
 RATE = 50               # goals per second during those moves
 ARRIVE_TOLERANCE = 120  # raw (~10 deg): further off than this after a move means a joint got stuck
-STUCK = 300             # raw (~26 deg) behind the goal in the middle of a slow move: something is in the way
+# Raw (~26 deg) behind the goal while moving: something is in the way. In 33 recorded sessions of normal driving the
+# joints were less than 190 behind 99.9% of the time.
+STUCK = 300
 # Torque limit while following, out of 1000: gentler if the arm hits something. Only 12 V motors have
 # torque to spare. Stretched out, the arm needs 8.8 kg cm at the shoulder just to hold itself, 12.8 with
 # 100 g in the gripper. 70% of a 12 V motor is 21; a 7.4 V motor on the usual 5 V supply gives 14 at most.
@@ -84,21 +86,27 @@ class Calibration:
     def to_dict(self) -> dict:
         return {j: {"range_min": r.low, "range_max": r.high, "middle": r.middle} for j, r in self.joints.items()}
 
-    def missing(self) -> bool:
-        """True if the motors still have their factory limits: this arm was never calibrated."""
-        return all(self.joints[j].high - self.joints[j].low >= 4000 or self.joints[j].high <= self.joints[j].low
-                   for j in FULL_TRAVEL)
+    def uncalibrated(self) -> list[str]:
+        """Joints whose motor still has its factory limits. All of them on an arm that was never calibrated; one if
+        a motor was replaced since."""
+        return [j for j in FULL_TRAVEL if not 0 < self.joints[j].high - self.joints[j].low < 4000]
+
+    def _short(self, part: float) -> dict[str, str]:
+        out = {}
+        for j, full in FULL_TRAVEL.items():
+            span = (self.joints[j].high - self.joints[j].low) / RAW_PER_DEGREE
+            if 0 < span < part * full:
+                out[j] = f"{j}: calibrated over only {span:.0f} deg, but it can turn about {full}"
+        return out
 
     def problems(self) -> list[str]:
-        out = []
-        for j, full in FULL_TRAVEL.items():
-            r = self.joints[j]
-            span = (r.high - r.low) / RAW_PER_DEGREE
-            if span >= 4000 / RAW_PER_DEGREE or span <= 0:
-                out.append(f"{j}: not calibrated")
-            elif span < 0.8 * full:
-                out.append(f"{j}: calibrated over only {span:.0f} deg, but it can turn about {full}")
-        return out
+        """Joints that weren't moved all the way: usable, but off by some degrees."""
+        return list(self._short(0.8).values())
+
+    def useless(self) -> list[str]:
+        """Joints calibrated over less than half their travel. Their middle can be anywhere. (Not the gripper: a
+        home-made one may well open less.)"""
+        return [words for j, words in self._short(0.5).items() if j != "gripper"]
 
     def raw(self, pose: dict[str, float]) -> dict[str, int]:
         out = {}
@@ -169,6 +177,16 @@ class Arm:
         values = self.bus.sync_read(name, list(IDS.values()), retries=retries)
         return {j: values[i] for j, i in IDS.items()}
 
+    def torque(self) -> dict[str, bool | None]:
+        """Which motors are switched on; None for one that doesn't answer."""
+        out = {}
+        for j, i in IDS.items():
+            try:
+                out[j] = bool(self.bus.read("Torque_Enable", i))
+            except BusError:
+                out[j] = None
+        return out
+
     def volts(self) -> float:
         return min(self.read("Present_Voltage").values()) / 10
 
@@ -186,13 +204,20 @@ class Arm:
             raise ArmError("The motors are not in position mode. Run LeRobot's calibration once "
                            "(lerobot-calibrate), which sets it.")
         self.calibration = Calibration.from_motors(self.bus)
-        if self.calibration.missing():
+        blank = self.calibration.uncalibrated()
+        if blank:
             saved = calibration_file if calibration_file and calibration_file.exists() else None
             if saved is None or json.loads(saved.read_text()).get("homing_offsets") != self.read("Homing_Offset"):
-                raise ArmError("This arm isn't calibrated yet. Either calibrate it with LeRobot "
+                what = ("This arm isn't calibrated yet." if len(blank) == len(FULL_TRAVEL) else
+                        f"{', '.join(blank)} isn't calibrated (was the motor replaced?), so there's no telling where it "
+                        "would go.")
+                raise ArmError(f"{what} Either calibrate the arm with LeRobot "
                                "(https://huggingface.co/docs/lerobot/so101#calibrate), or run "
                                "`so101-teleop measure`, which only takes a minute and changes nothing in the motors.")
             self.calibration = Calibration.from_file(saved)
+        if self.calibration.useless():
+            raise ArmError("; ".join(self.calibration.useless()) + ". That is too little to go by. Calibrate the arm again "
+                           "with LeRobot (lerobot-calibrate), moving every joint from stop to stop.")
         now = self.read()
         outside = [j for j in JOINTS if not 0 <= now[j] <= 4095]
         if outside:
@@ -220,8 +245,17 @@ class Arm:
         for motor in IDS.values():
             self.bus.write("Torque_Enable", motor, 1)
 
-    def follow(self, goal: dict[str, int]) -> None:
-        self._send(goal)
+    def follow(self, goal: dict[str, int], now: dict[str, int]) -> None:
+        """The next goal while following you. `now` is where the arm really is: a goal is never far ahead of that, so
+        a joint that was blocked doesn't shoot off when it comes free."""
+        self._send({j: goal[j] if j == "gripper" else min(now[j] + STUCK, max(now[j] - STUCK, goal[j])) for j in JOINTS})
+
+    def hold(self, now: dict[str, int], gripper: int) -> None:
+        """Stop pushing and stay here. The gripper keeps its grip."""
+        self._send({**now, "gripper": gripper})
+
+    def alarmed(self, bit: int) -> list[str]:
+        return [j for j, i in IDS.items() if self.bus.alarms.get(i, 0) & bit]
 
     def move(self, target: dict[str, int]) -> None:
         """Go to a position slowly, starting and stopping gently. Raises Blocked if a joint gets stuck."""
@@ -256,19 +290,21 @@ class Arm:
                 + ". Something may be in its way, or a cable may be caught on a joint.")
 
     def full_torque(self) -> None:
-        """Give the motors back the limits they had before we started."""
-        if self.torque_before:
-            self._limit_torque(self.torque_before)
+        """Give the arm back the torque limits it had before we started. The gripper gets its own back once it's
+        switched off: until then it may be squeezing something."""
+        self._limit_torque({i: t for i, t in self.torque_before.items() if i != IDS["gripper"]})
 
-    def release(self) -> None:
+    def release(self, joints: list[str] = JOINTS) -> None:
         """Motors off. The arm drops unless it is resting on something."""
         problem = None
-        for motor in IDS.values():
+        for j in joints:
             try:
-                self.bus.write("Torque_Enable", motor, 0, retries=5)
+                self.bus.write("Torque_Enable", IDS[j], 0, retries=5)
             except BusError as e:  # carry on: the others must still be released
                 problem = e
         self.powered = False
+        if self.torque_before and not problem:
+            self._limit_torque(self.torque_before)
         if problem:
             raise ArmError(f"A motor didn't confirm that it switched off ({problem}). Unplug the arm's power supply "
                            "if it still holds.")

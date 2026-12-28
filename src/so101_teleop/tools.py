@@ -8,13 +8,14 @@ import threading
 import time
 
 from . import __version__
-from .app import LOW_VOLTS, get_arm
+from .app import LOW_VOLTS, get_arm, remember
 from .arm import FULL_TRAVEL, IDS, JOINTS, RAW_PER_DEGREE, Arm, ArmError, Calibration
 from .camera import CameraError, open_camera
 from .control import Controller
 from .kinematics import SO101
-from .ports import WCH, connect, find_arms, usb_ports
+from .ports import NO_POWER, Search, connect, doubtful, find_arms, nothing_found
 from .settings import Settings
+from .terminal import ask, tell
 
 FLOOR_GAP = 0.013  # metres the gripper stays above where it touched the table
 
@@ -22,7 +23,7 @@ FLOOR_GAP = 0.013  # metres the gripper stays above where it touched the table
 def limp(arm: Arm, why: str) -> None:
     """Motors off, so the arm can be moved by hand."""
     if any(arm.read("Torque_Enable").values()):
-        input(f"The motors are holding. Support the arm with your hand, then press Enter to switch them off, {why}... ")
+        ask(f"The motors are holding. Support the arm with your hand, then press Enter to switch them off, {why}... ")
         arm.release()
 
 
@@ -33,9 +34,9 @@ def doctor(settings: Settings, port: str | None, camera: int | None) -> bool:
     def line(ok: bool | None, what: str) -> None:
         nonlocal good
         good = good and ok is not False
-        print(f"  {'ok ' if ok else '-- ' if ok is None else 'BAD'}  {what}")
+        tell(f"  {'ok ' if ok else '-- ' if ok is None else 'BAD'}  {what}")
 
-    print(f"so101-hand-teleop {__version__} on {platform.system()} {platform.release()} ({platform.machine()}), "
+    tell(f"so101-hand-teleop {__version__} on {platform.system()} {platform.release()} ({platform.machine()}), "
           f"Python {platform.python_version()}\nSettings: {settings.folder}\n\nTracking")
     try:
         from .tracking import Tracker
@@ -72,18 +73,20 @@ def doctor(settings: Settings, port: str | None, camera: int | None) -> bool:
     if tracker:
         tracker.close()
 
-    print("\nArm")
-    boards = [p for p in usb_ports() if p.vid == WCH]
-    line(bool(boards) or None, "servo boards on USB: " + (", ".join(p.device for p in boards) or "none"))
+    tell("\nArm")
     try:
-        arms = [(None, Arm.open(port))] if port else find_arms()
+        search = Search([(None, Arm.open(port))], [], []) if port else find_arms()
     except ArmError as e:
-        arms = []
+        search = Search([], [], [e])
+    arms = search.arms
+    for e in search.refused:
         line(False, str(e))
-    if boards and not arms:
-        line(False, "no board has six motors that answer. Is the arm's power supply plugged in and switched on?")
+    for name in search.silent:
+        line(None if arms else False, f"{name}: a servo board, but its six motors don't answer. {NO_POWER}")
+    if not (arms or search.silent or search.refused):
+        line(None, str(nothing_found(search)) if doubtful() else "no servo board on USB")
     for _, arm in arms:
-        print(f"  {arm.name}")
+        tell(f"  {arm.name}")
         try:
             arm.check(settings.calibration)
             line(True, "all six motors answer, and the arm is calibrated")
@@ -99,7 +102,7 @@ def doctor(settings: Settings, port: str | None, camera: int | None) -> bool:
             line(False, str(e))
         finally:
             arm.close()
-    print("\nEverything looks fine." if good and arms else
+    tell("\nEverything looks fine." if good and arms else
           "\nNo arm connected: you can still try `so101-teleop --sim`." if good else "\nFix the lines marked BAD.")
     return good
 
@@ -109,15 +112,15 @@ def set_ready(settings: Settings, port: str | None) -> None:
     arm = get_arm(settings, port)
     try:
         limp(arm, "so you can pose the arm")
-        input("Pose the arm by hand where it should wait for you: gripper well clear of the table, and room to move\n"
+        ask("Pose the arm by hand where it should wait for you: gripper well clear of the table, and room to move\n"
               "every way. Hold it there and press Enter... ")
         raw = arm.read()
         pose = arm.calibration.pose(raw)
         if arm.calibration.inside(raw) != raw:
-            print("(One joint is at its end stop there; the ready pose will stay 5 degrees clear of it.)")
+            tell("(One joint is at its end stop there; the ready pose will stay 5 degrees clear of it.)")
         Controller("reach", "right", settings.all, pose, arm.calibration)  # refuses a pose it can't move from
         settings.set("ready", pose)
-        print("Saved. You can let go of the arm gently.")
+        tell("Saved. You can let go of the arm gently.")
     finally:
         arm.close()
 
@@ -127,7 +130,7 @@ def set_floor(settings: Settings, port: str | None) -> None:
     arm = get_arm(settings, port)
     try:
         limp(arm, "so you can move the arm")
-        input("Close the gripper, point it down and rest its tips on the table in front of the base. Hold it there and "
+        ask("Close the gripper, point it down and rest its tips on the table in front of the base. Hold it there and "
               "press Enter... ")
         kin = SO101(arm.calibration)
         height = float(kin.tip_and_dir(kin.to_rad(arm.read()))[0][2])
@@ -135,22 +138,36 @@ def set_floor(settings: Settings, port: str | None) -> None:
             raise ArmError(f"That puts the table {height * 100:.0f} cm from the bottom of the base, which can't be right. "
                            "Check the calibration (so101-teleop doctor) and try again.")
         settings.set("reach", "floor", round(height + FLOOR_GAP, 3))
-        print(f"Saved: the gripper's tips stay at least {FLOOR_GAP * 100:.1f} cm above the table. You can let go.")
+        tell(f"Saved: the gripper's tips stay at least {FLOOR_GAP * 100:.1f} cm above the table. You can let go.")
     finally:
         arm.close()
 
 
 def release(settings: Settings, port: str | None) -> None:
-    arm, _ = connect(port or settings.changes.get("port"), settings.changes.get("arm"))
+    """Switch the motors off, on whichever arm is holding. Works with motors missing from the chain, too: a loose
+    cable is one of the reasons to need this."""
+    search = Search([(None, Arm.open(port))], [], []) if port else find_arms(least=1)
     try:
-        if not any(arm.read("Torque_Enable").values()):
-            print("The motors are already off.")
-            return
-        input("Support the arm with your hand, then press Enter to switch its motors off... ")
-        arm.release()
-        print("Motors off.")
+        if not search.arms:
+            raise nothing_found(search)
+        for e in search.refused:
+            tell(str(e))
+        held = 0
+        for _, arm in search.arms:
+            state = arm.torque()
+            silent = [j for j, on in state.items() if on is None]
+            if silent:
+                tell(f"{arm.name}: no answer from {', '.join(silent)}. If it still holds, unplug the arm's power supply.")
+            if any(state.values()):
+                held += 1
+                ask(f"The motors of the arm on {arm.name} are holding. Support it with your hand, then press Enter to switch "
+                    "them off... ")
+                arm.release([j for j in JOINTS if j not in silent])
+                tell("Motors off.")
+        if not held:
+            tell("The motors are already off.")
     finally:
-        arm.close()
+        search.close()
 
 
 def watch_ranges(arm: Arm, done, sleep=time.sleep) -> tuple[dict, dict, set]:
@@ -171,20 +188,20 @@ def watch_ranges(arm: Arm, done, sleep=time.sleep) -> tuple[dict, dict, set]:
 
 def measure(settings: Settings, port: str | None) -> None:
     """Measure the joints' ranges on an arm nobody calibrated. Kept in a file; the motors aren't changed."""
-    arm, serial = connect(port or settings.changes.get("port"), settings.changes.get("arm"))
+    arm, serial = connect(port, settings.changes.get("arm"), settings.changes.get("port"))
     try:
         if len(arm.answering()) < 6:
             raise ArmError("Not all six motors answer. Run `so101-teleop doctor`.")
-        if not Calibration.from_motors(arm.bus).missing():
-            print("This arm already has a calibration in its motors, and that is what this program uses. Nothing to do.")
+        if not Calibration.from_motors(arm.bus).uncalibrated():
+            tell("This arm already has a calibration in its motors, and that is what this program uses. Nothing to do.")
             return
         limp(arm, "so you can move the arm")
-        input("1. Hold every joint in the middle of its range, with the gripper's jaws level. Press Enter... ")
+        ask("1. Hold every joint in the middle of its range, with the gripper's jaws level. Press Enter... ")
         middle = arm.read()
-        print("2. Move every joint slowly from one end stop to the other, one after another (the wrist's twist can be\n"
+        tell("2. Move every joint slowly from one end stop to the other, one after another (the wrist's twist can be\n"
               "   left alone). Open and close the gripper fully too.")
         finished = threading.Event()
-        threading.Thread(target=lambda: (input("   Press Enter when you have done them all... "), finished.set()),
+        threading.Thread(target=lambda: (ask("   Press Enter when you have done them all... "), finished.set()),
                          daemon=True).start()
         low, high, jumped = watch_ranges(arm, finished.is_set)
         jumped.discard("wrist_roll")
@@ -201,8 +218,7 @@ def measure(settings: Settings, port: str | None) -> None:
         settings.folder.mkdir(parents=True, exist_ok=True)
         settings.calibration.write_text(json.dumps({"joints": {j: joints[j] for j in IDS},
                                                     "homing_offsets": arm.read("Homing_Offset")}, indent=2) + "\n")
-        if serial:
-            settings.set("arm", serial)
-        print(f"Saved to {settings.calibration}. Now run `so101-teleop`.")
+        remember(settings, arm, serial)
+        tell(f"Saved to {settings.calibration}. Now run `so101-teleop`.")
     finally:
         arm.close()

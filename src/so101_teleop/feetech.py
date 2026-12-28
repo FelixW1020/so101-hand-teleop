@@ -19,6 +19,14 @@ BROADCAST = 0xFE
 BAUD = 1_000_000
 TIMEOUT = 0.05  # seconds to wait for an answer; USB adapters can sit on one for 16 ms
 FIRST_RAM_ADDRESS = 40
+OVERHEATED, OVERLOADED = 4, 32  # alarm bits that come with every answer
+
+try:
+    import termios
+
+    PORT_ERRORS = (OSError, termios.error)  # pyserial lets the second one through when the cable comes out
+except ImportError:  # Windows
+    PORT_ERRORS = (OSError,)
 
 
 class Register(NamedTuple):
@@ -86,21 +94,31 @@ class Bus:
 
     def __init__(self, connection):
         self.connection = connection
+        self.alarms: dict[int, int] = {}  # motor -> the alarm bits in its last answer
 
     def close(self) -> None:
         self.connection.close()
 
     # ---- packets ----
     def _send(self, data: bytes) -> None:
-        self.connection.reset_input_buffer()  # drop late answers to an earlier question
-        self.connection.write(data)
+        try:
+            self.connection.reset_input_buffer()  # drop late answers to an earlier question
+            self.connection.write(data)
+        except PORT_ERRORS as e:
+            raise BusError(f"the serial port failed: {e}") from e
+
+    def _read(self, count: int) -> bytes:
+        try:
+            return self.connection.read(count)
+        except PORT_ERRORS as e:
+            raise BusError(f"the serial port failed: {e}") from e
 
     def _receive(self) -> tuple[int, bytes]:
         """The next answer: (motor id, its data). Skips stray bytes before the header."""
         deadline = time.perf_counter() + TIMEOUT
         head = b""
         while True:
-            head += self.connection.read(4 - len(head))
+            head += self._read(4 - len(head))
             if len(head) == 4 and head[:2] == HEADER and head[2] != 0xFF:
                 break
             if time.perf_counter() > deadline:
@@ -108,12 +126,12 @@ class Bus:
             if len(head) == 4:
                 head = head[1:]
         motor, length = head[2], head[3]
-        rest = self.connection.read(length)
+        rest = self._read(length)
         if length < 2 or len(rest) < length:
             raise BusError(f"motor {motor}: answer cut short")
         if checksum(head[2:] + rest[:-1]) != rest[-1]:
             raise BusError(f"motor {motor}: garbled answer")
-        # rest[0] holds the motor's alarm bits (overload, heat, voltage). The data is still good.
+        self.alarms[motor] = rest[0]  # the data is good even if an alarm is on
         return motor, rest[1:-1]
 
     @staticmethod

@@ -13,6 +13,7 @@ from .feetech import (
     FIRST_RAM_ADDRESS,
     HEADER,
     PING,
+    PORT_ERRORS,
     READ,
     REGISTERS,
     SYNC_READ,
@@ -37,6 +38,7 @@ class FakeServos:
         self.answers = b""
         self.unplugged = False      # tests: the cable came out
         self.jammed: set[int] = set()  # tests: these motors can't move
+        self.alarms: dict[int, int] = {}  # tests: alarm bits a motor reports
         self.memory = {motor: bytearray(256) for motor in self.limits}
         self.position = {}
         for motor, (low, high) in self.limits.items():
@@ -72,7 +74,7 @@ class FakeServos:
             self.poke("Present_Position", motor, round(self.position[motor]))
 
     def _answer(self, motor: int, data: bytes = b"") -> None:
-        body = bytes([motor, len(data) + 2, 0]) + data
+        body = bytes([motor, len(data) + 2, self.alarms.get(motor, 0)]) + data
         self.answers += HEADER + body + bytes([checksum(body)])
 
     def _store(self, motor: int, address: int, data: bytes) -> None:
@@ -114,6 +116,8 @@ class FakeServos:
         return data
 
     def reset_input_buffer(self) -> None:
+        if self.unplugged:  # what pyserial does on Mac and Linux (and termios.error is not an OSError)
+            raise PORT_ERRORS[-1]("device not configured")
         self.answers = b""
 
     def close(self) -> None:

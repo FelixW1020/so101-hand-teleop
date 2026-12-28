@@ -22,6 +22,7 @@ import cv2
 import numpy as np
 
 from .camera import Camera
+from .terminal import tell
 from .tracking import Seen
 
 FPS = 20
@@ -82,9 +83,11 @@ class Recorder:
             self.written += 1
 
     def close(self) -> None:
-        self.log.close()
-        if self.video is not None:
-            self.video.release()
-        if self.camera is not None:
-            self.camera.close()
-        print(f"Recorded {self.lines} pictures to {self.folder}")
+        try:
+            self.log.close()  # fails if the disk is full
+        finally:
+            if self.video is not None:
+                self.video.release()
+            if self.camera is not None:
+                self.camera.close()
+        tell(f"Recorded {self.lines} pictures to {self.folder}")

@@ -20,7 +20,7 @@ def controller(arm):
 def test_calibration_comes_from_the_motors(arm):
     assert arm.calibration.joints["elbow_flex"].low == 958
     assert arm.calibration.joints["elbow_flex"].middle == 2047
-    assert not arm.calibration.missing() and not arm.calibration.problems()
+    assert not arm.calibration.uncalibrated() and not arm.calibration.problems()
 
 
 def test_poses_mean_the_same_on_another_arm(calibration, arm):
@@ -117,10 +117,26 @@ def test_uncalibrated_arm_is_refused(clock):
 
 
 def test_short_calibration_is_reported(clock):
-    limits = {1: (740, 3355), 2: (1800, 2400), 3: (958, 3136), 4: (894, 3200), 5: (0, 4095), 6: (1250, 2707)}
+    limits = {1: (740, 3355), 2: (1200, 2800), 3: (958, 3136), 4: (894, 3200), 5: (0, 4095), 6: (1250, 2707)}
     arm = Arm(Bus(FakeServos(limits=limits, start=dict.fromkeys(range(1, 7), 2000), clock=clock.perf_counter)))
     arm.check()
     assert [p.split(":")[0] for p in arm.calibration.problems()] == ["shoulder_lift"]
+
+
+def test_one_replaced_motor_is_refused(clock, tmp_path):
+    """Its factory limits would put its middle anywhere: one such elbow was sent 44 degrees off."""
+    limits = {1: (740, 3355), 2: (856, 3238), 3: (0, 4095), 4: (894, 3200), 5: (0, 4095), 6: (1250, 2707)}
+    arm = Arm(Bus(FakeServos(limits=limits, clock=clock.perf_counter)))
+    with pytest.raises(ArmError, match="elbow_flex isn't calibrated"):
+        arm.check()
+
+
+def test_a_hopeless_calibration_is_refused(clock):
+    limits = {1: (740, 3355), 2: (1800, 2400), 3: (958, 3136), 4: (894, 3200), 5: (0, 4095), 6: (1250, 1700)}
+    arm = Arm(Bus(FakeServos(limits=limits, start=dict.fromkeys(range(1, 7), 2000), clock=clock.perf_counter)))
+    with pytest.raises(ArmError, match="shoulder_lift: calibrated over only") as e:
+        arm.check()
+    assert "gripper" not in str(e.value)
 
 
 def test_measure_makes_an_uncalibrated_arm_usable(clock, tmp_path):
@@ -172,5 +188,30 @@ def test_cable_out(arm, servos):
     arm.power_on()
     servos.unplugged = True
     with pytest.raises(OSError):
-        arm.follow(arm.home)
+        arm.follow(arm.home, arm.home)
     assert issubclass(BusError, OSError)
+
+
+def test_a_blocked_joint_does_not_shoot_off(arm, servos, clock):
+    """The goal walks on for as long as you move; what the motor is told stays close to where the joint is."""
+    arm.power_on()
+    servos.jammed = {3}
+    goal = arm.read()
+    stuck_at = goal["elbow_flex"]
+    for _ in range(100):
+        goal["elbow_flex"] -= 20
+        arm.follow(goal, arm.read())
+        clock.sleep(0.03)
+    assert servos.peek("Goal_Position", 3) == stuck_at - 300
+
+
+def test_the_gripper_keeps_its_weak_grip_until_it_is_off(clock):
+    servos = FakeServos(clock=clock.perf_counter)
+    servos.poke("Torque_Limit", 6, 1000)
+    arm = Arm(Bus(servos))
+    arm.check()
+    arm.power_on()
+    arm.full_torque()
+    assert [servos.peek("Torque_Limit", i) for i in range(1, 7)] == [1000] * 5 + [500]
+    arm.release()
+    assert servos.peek("Torque_Limit", 6) == 1000

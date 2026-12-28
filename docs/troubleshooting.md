@@ -5,9 +5,16 @@
 ## The arm
 
 **"No SO-101 found"**
-Check the USB cable; some only carry power. The program looks for the USB chip on the usual Feetech and Waveshare servo boards.
-If yours is another kind, name its port: `so101-teleop --port COM5` on Windows, `--port /dev/ttyUSB0` on Linux,
-`--port /dev/cu.usbserial-10` on a Mac.
+Check the USB cable; some only carry power. The program looks for the USB chip on the usual servo boards (CH343). If yours has
+another one, name its port once: `so101-teleop --port COM5` on Windows, `--port /dev/ttyUSB0` on Linux,
+`--port /dev/cu.usbserial-10` on a Mac. Boards with the older CH340 chip aren't tried by themselves, because many Arduinos and
+3D printers have it too, and they restart when their port is opened.
+
+**It drives the wrong arm (the leader)**
+Name the right one's port once with `--port`; `so101-teleop doctor` lists them. It's remembered from then on.
+
+**"More than one servo board is plugged in"**
+One of them doesn't answer, and it might be the one you mean. Switch on its power supply, or name the other one with `--port`.
 
 **"No motor answers" or "its six motors don't answer"**
 USB doesn't power the motors. Plug in the arm's power supply and switch it on. If only some motors are missing, look at the cable
@@ -19,9 +26,12 @@ this program reads it from there, so there's nothing to copy over. If you don't 
 joints' ranges in a minute and keeps them in a file on your computer. It can't fix a position sensor that wraps round in the
 middle of a joint's range; if yours does, it tells you, and you need LeRobot's calibration.
 
+**"... isn't calibrated (was the motor replaced?)"**
+One motor still has its factory settings. Calibrate the arm again with LeRobot.
+
 **"calibrated over only N deg"**
 One joint wasn't moved all the way during calibration. Its middle is then wrong, and the robot is off by that much. Calibrate
-again and move every joint from stop to stop.
+again and move every joint from stop to stop. Below half its travel, the program won't drive the arm.
 
 **Permission denied (Linux)**
 `sudo usermod -aG dialout $USER`, then log out and in again.
@@ -33,8 +43,16 @@ Close LeRobot, a serial monitor, or another copy of this program.
 Something was in its way, a cable caught on a joint, or a motor is overloaded. It stops pushing and asks you to support it. Clear
 the way. If a motor stays limp afterwards, switch the arm's power off for a minute.
 
+**It pauses with "... can't follow" or "... is overloaded"**
+A joint is blocked or has too much to lift. Clear the way, then press SPACE. If it happens in free air, the arm may be stretched
+out with something heavy, or its power supply may be too weak.
+
+**"... switched itself off"**
+The motor protected itself, usually from heat or from a dip in the power supply. Support the arm, let the program switch the
+rest off, and give it a few minutes.
+
 **The motors still hold after a crash**
-`so101-teleop release`. Support the arm first: it drops.
+`so101-teleop release`. Support the arm first: it drops. It works with a motor missing from the chain, too.
 
 **The gripper doesn't reach the table, or presses into it**
 `so101-teleop set-floor`.

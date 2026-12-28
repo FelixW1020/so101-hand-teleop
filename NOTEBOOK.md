@@ -33,5 +33,11 @@ the robot.
 - **Nearly shipped: refusing arms below 6 V.** Mine runs on 12 V, but the usual kit has 7.4 V motors on a 5 V supply, so that check
   would have turned away most arms. The 70% torque limit had the same flaw: it leaves a 5 V arm barely able to hold itself up. Now it
   only applies to 12 V motors.
+- **A review before release found twelve faults**, all in what happens when something goes wrong. The worst: the question "support
+  the arm, then press Enter" was never shown, because Python writes it to the stream where MediaPipe's messages are silenced. A
+  second Ctrl+C, a full disk or a closed terminal left the arm in the air with its motors on. An arm with one uncalibrated motor
+  was driven anyway. A leader arm was driven, and remembered, if the follower had no power. Each now has a test.
+- **One of the twelve was in the original code too:** when the camera lost the hand but not the arm, the target jumped from the
+  fingertips to the wrist, typically 11 cm and mostly down. The recordings have 123 such moments.
 - **The matplotlib window became an OpenCV one**, and the two tracking models run side by side. 12 pictures per second became 30.
 - **Still to do:** move a real arm with the new driver, and hear from someone with a 5 V arm, Windows or Linux.

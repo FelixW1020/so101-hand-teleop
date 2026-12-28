@@ -81,6 +81,11 @@ class SO101:
         d = tip - wrist
         return tip, d / np.linalg.norm(d)
 
+    def clearance(self, raw: dict[str, int]) -> float:
+        """Height of whatever is lowest, the jaw tips or the underside of the wrist (3 cm thick), in metres."""
+        f = self.frames(self.to_rad(raw))
+        return min(float(f[-1][2, 3]), float(f[3][2, 3]) - 0.03)
+
     def elevation(self, q: np.ndarray) -> float:
         """How far the gripper points up (+) or down (-) from horizontal, radians."""
         return math.asin(float(np.clip(self.tip_and_dir(q)[1][2], -1, 1)))

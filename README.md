@@ -27,7 +27,8 @@ so101-teleop           # drive the arm
 (With pip: `pip install` the same address into a Python 3.10+ environment of its own. LeRobot's environment has a
 different OpenCV that can't open windows.)
 
-The arm is found by itself. If a leader arm is plugged in too, you're asked to move the one you want to drive.
+The arm is found by itself and remembered. If a leader arm is plugged in too, you're asked to move the one you want to drive.
+To change arms later, name the other one's port once: `so101-teleop --port NAME`.
 
 **Before the arm moves:** clamp it down, clear the space around it, and keep its power switch within reach. It asks first,
 then lifts itself slowly to its ready pose.
@@ -77,10 +78,12 @@ Do `set-floor` if your arm stands on a riser, or can't get low enough to pick th
 - Nothing moves until you say so, and it starts paused.
 - The arm moves at about 50° per second at most, and stays 5° clear of its end stops and above the table.
 - If the camera loses you for 0.3 s, the robot holds still.
+- If a joint is blocked or overloaded, the robot stops following and tells you. If a motor reaches 65 °C, the arm puts itself
+  away.
 - On 12 V motors the torque is limited to 70%, so it's gentler if it hits something. The gripper is limited to 50% on all arms.
 - Your calibration can't be damaged: the program refuses to write to the motors' permanent memory.
-- Closing the window, Ctrl+C or a crash all put the arm away first. If the program is killed outright, the motors keep holding;
-  `so101-teleop release` lets go.
+- Closing the window, Ctrl+C or a crash all put the arm away first. If the program is killed outright, the motors keep holding
+  (closing the terminal does that on Windows); `so101-teleop release` lets go.
 
 It only knows about the table, not about you, your monitor or your coffee. Stay out of its reach, and use the power switch if
 anything looks wrong.
@@ -101,7 +104,8 @@ Run `so101-teleop doctor`, then see [troubleshooting](docs/troubleshooting.md). 
 - **The control code** (tracking, mapping, smoothing, inverse kinematics) drove my own SO-101 with 12 V motors, from a MacBook,
   for more than 30 recorded sessions. It picks up a cube and carries it toward a bin.
 - **This version** makes the same motor goals as that code, to within one step of a motor's 4096 per turn, on all 87,630
-  replayed pictures from those sessions and in all three modes.
+  replayed pictures from those sessions and in all three modes. Two things were then changed on purpose: it holds still when
+  only your hand is out of view, and the two older modes can't go below the table either.
 - **The motor driver is new** and replaces LeRobot's, so that you don't have to install it. Its commands are byte for byte the
   ones LeRobot sends, and it reads my arm correctly. It has moved an emulated arm but **not yet a real one**, which is why this
   is version 0.9.

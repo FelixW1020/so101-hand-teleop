@@ -1,6 +1,12 @@
 """The whole program on the emulated arm: real tracking on a photograph, a stand-in camera and window."""
 
+import errno
 import json
+import os
+import signal
+import subprocess
+import sys
+import time
 
 import cv2
 import numpy as np
@@ -17,7 +23,6 @@ from so101_teleop.settings import DEFAULTS, Settings, merge
 
 @pytest.fixture(scope="session")
 def models(tmp_path_factory):
-    import os
     from pathlib import Path
 
     from so101_teleop.tracking import MODELS, model_file
@@ -59,7 +64,7 @@ class Stage:
         monkeypatch.setattr(app, "get_arm", self.arm)
         monkeypatch.setattr(app, "open_camera", lambda index: self.camera)
         monkeypatch.setattr(app.view, "Window", lambda: self)
-        monkeypatch.setattr("builtins.input", lambda words="": self.asked.append(words) or "")
+        monkeypatch.setattr(app, "ask", lambda words: self.asked.append(words) or "")
         self.asked, self.at = [], {}
 
     def arm(self, *_):
@@ -127,6 +132,132 @@ def test_a_crash_still_puts_the_arm_away(monkeypatch, tmp_path, models):
     assert s.torque() == [0] * 6
 
 
+class Gone:
+    """The output of a terminal that has been closed."""
+
+    def write(self, _):
+        raise OSError(errno.EIO, "Input/output error")
+
+    flush = isatty = lambda self: self.write("")
+
+
+def test_a_closed_terminal_still_puts_the_arm_away(monkeypatch, tmp_path, models):
+    s = Stage(monkeypatch, tmp_path, models, {3: "c", 5: " "})
+
+    def hang_up():
+        monkeypatch.setattr("sys.stdout", Gone())
+        signal.raise_signal(signal.SIGTERM)  # what SIGHUP does too, and Windows has this one
+
+    s.at[10] = hang_up
+    app.run(s.settings)
+    assert s.torque() == [0] * 6 and len(s.pictures) == 10
+
+
+def test_a_signal_during_the_first_lift_puts_the_arm_away(monkeypatch, tmp_path, models):
+    s = Stage(monkeypatch, tmp_path, models, {})
+    start, sleep, naps = dict(s.servos.position), s.clock.sleep, []
+
+    def nap(seconds):
+        sleep(seconds)
+        naps.append(seconds)
+        if len(naps) == 60:
+            assert s.torque() == [1] * 6
+            signal.raise_signal(signal.SIGTERM)
+
+    s.clock.sleep = nap
+    with pytest.raises(KeyboardInterrupt):
+        app.run(s.settings)
+    assert s.torque() == [0] * 6 and not s.pictures
+    assert all(abs(s.servos.position[i] - start[i]) <= 60 for i in start)
+
+
+def test_trouble_while_closing_comes_after_the_arm(monkeypatch, tmp_path, models):
+    """A second Ctrl+C, or a full disk, while things are being closed."""
+    s = Stage(monkeypatch, tmp_path, models, {3: "q"})
+    at_close = []
+
+    def close():
+        at_close.append(s.torque())
+        raise KeyboardInterrupt
+
+    s.camera.close = close
+    with pytest.raises(KeyboardInterrupt):
+        app.run(s.settings)
+    assert at_close == [[0] * 6]
+
+    s = Stage(monkeypatch, tmp_path, models, {3: "c", 5: " "})
+
+    def full(*_):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(app.Recorder, "add", full)
+    monkeypatch.setattr(app.Recorder, "close", full)
+    with pytest.raises(OSError, match="No space"):
+        app.run(s.settings, record=tmp_path / "rec")
+    assert s.torque() == [0] * 6 and s.camera.closed
+
+
+def test_one_garbled_answer_after_a_pause_is_nothing(monkeypatch, tmp_path, models):
+    s = Stage(monkeypatch, tmp_path, models, {3: "c", 5: " ", 20: "q"})
+    write, bad = s.servos.write, []
+
+    def pause():
+        time.sleep(1.2)
+        bad.append(1)
+
+    def lose_one_answer(data):
+        write(data)
+        if bad and s.servos.answers:
+            bad.clear()
+            s.servos.answers = b""
+
+    s.servos.write = lose_one_answer
+    s.at[10] = pause
+    app.run(s.settings)
+    assert len(s.pictures) == 20 and not bad
+
+
+def test_does_not_move_an_arm_that_lost_a_motor(monkeypatch, tmp_path, models, capsys):
+    s = Stage(monkeypatch, tmp_path, models, {3: "c", 5: " ", 20: "q"})
+    s.at[12] = lambda: s.servos.poke("Torque_Enable", 2, 0)
+    goals = []
+    s.at[20] = lambda: goals.append([s.servos.peek("Goal_Position", i) for i in range(1, 7)])
+    app.run(s.settings)
+    assert "Not moving the arm back: shoulder_lift" in capsys.readouterr().out
+    assert "Support it with your hand" in s.asked[-1] and s.torque() == [0] * 6
+    assert goals == [[s.servos.peek("Goal_Position", i) for i in range(1, 7)]]
+
+
+def test_notices_trouble_while_following(arm, servos):
+    here = arm.read()
+    ahead = {**here, "elbow_flex": here["elbow_flex"] - 400, "gripper": here["gripper"] + 900}
+    arm.power_on()
+    w = app.Watch(arm, 0.0)
+    assert w.look({**here, "gripper": here["gripper"] + 900}, here, True, 0.1) == ("", "")  # holding something
+    assert w.look(ahead, here, True, 1.0) == ("", "")
+    assert w.look(ahead, here, True, 1.5) == ("", "")
+    assert w.look(ahead, here, True, 1.8)[0] == "pause"
+    assert w.look(here, here, True, 1.9) == ("", "")
+
+    servos.alarms = {6: 32}  # a firm grip
+    arm.read()
+    assert w.look(here, here, True, 2.0) == ("", "")
+    servos.alarms = {2: 32, 4: 1}
+    arm.read()
+    action, words = w.look(here, here, True, 2.1)
+    assert action == "pause" and "shoulder_lift is overloaded" in words
+    servos.alarms = {}
+    arm.read()
+
+    servos.poke("Present_Temperature", 3, 61)
+    assert w.look(here, here, True, 3.0) == ("", "")  # looks every 5 seconds
+    assert w.look(here, here, True, 6.0) == ("say", "Warm motors, let the arm rest soon: elbow_flex 61 C")
+    servos.poke("Present_Temperature", 3, 66)
+    assert w.look(here, here, False, 12.0)[0] == "stop"
+    servos.poke("Torque_Enable", 5, 0)
+    assert w.look(here, here, False, 18.0) == ("stop", "wrist_roll switched itself off. Support the arm!")
+
+
 def test_asks_before_letting_go_of_an_arm_that_was_held(monkeypatch, tmp_path, models):
     s = Stage(monkeypatch, tmp_path, models, {3: "q"})
     s.servos.poke("Torque_Enable", 2, 1)
@@ -139,10 +270,10 @@ def test_nothing_moves_without_a_yes(monkeypatch, tmp_path, models):
     s = Stage(monkeypatch, tmp_path, models, {})
     start = dict(s.servos.position)
 
-    def no(words=""):
+    def no(words):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr("builtins.input", no)
+    monkeypatch.setattr(app, "ask", no)
     with pytest.raises(KeyboardInterrupt):
         app.run(s.settings)
     assert s.servos.position == start and s.torque() == [0] * 6 and not s.pictures
@@ -234,3 +365,24 @@ def test_the_picture_can_be_drawn_for_any_pose(arm, band_for):
     for raw in [arm.read(), {j: 0 for j in c.ready}, {j: 4095 for j in c.ready}]:
         panel = view.draw_robot(c, raw, np.array([-0.3, 0.0, 0.1]))
         assert panel.shape == (view.H, view.SIDE, 3)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs a pseudo-terminal")
+def test_questions_are_seen_in_a_real_terminal():
+    """MediaPipe's messages are silenced by sending the C library's stderr nowhere, which is where Python's own input()
+    writes its words when it talks to a terminal."""
+    import pty
+
+    code = "from so101_teleop import cli, terminal; cli.quiet_native_logs(); terminal.ask('SUPPORT THE ARM ')"
+    ours, theirs = pty.openpty()
+    child = subprocess.Popen([sys.executable, "-c", code], stdin=theirs, stdout=theirs, stderr=theirs)
+    os.close(theirs)
+    shown = b""
+    try:
+        while b"SUPPORT THE ARM" not in shown:
+            shown += os.read(ours, 1000)
+        os.write(ours, b"\n")
+        assert child.wait(20) == 0
+    finally:
+        child.kill()
+        os.close(ours)

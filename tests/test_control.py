@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from so101_teleop.arm import FULL_TRAVEL, JOINTS, Calibration
-from so101_teleop.control import MAX_SPEED, RANGE_SECONDS, Controller
+from so101_teleop.control import MAX_SPEED, RANGE_SECONDS, Controller, step_goal
 from so101_teleop.settings import DEFAULTS, merge
 from so101_teleop.tracking import POSE_ARM, Seen
 
@@ -31,6 +31,7 @@ def make(session, calibration, **kw):
 def test_same_motor_goals_as_the_original_code(recorded, calibration, band_for, i):
     session = recorded["sessions"][i]
     c = make(session, calibration, band_cache=band_for(calibration))
+    c.floor = -np.inf  # new since: the arm and hand modes used to go through the table
     off = []
     for frame in session["frames"]:
         c.live = frame["live"]
@@ -76,6 +77,8 @@ def test_goals_are_safe_on_any_arm_whatever_the_camera_says(recorded, band_for, 
                 assert abs(step.goal[j] - last[j]) <= MAX_SPEED[j] * max(dt, 0.05) + 1
         if mode == "reach" and step.want:
             assert step.target[2] >= DEFAULTS["reach"]["floor"] - 1e-9
+        if mode != "reach":
+            assert c.kin.clearance(step.goal) >= DEFAULTS["reach"]["floor"] - 1e-9
         sent += step.send
         last = dict(step.goal)
     assert sent > 20
@@ -92,6 +95,36 @@ def test_holds_when_you_leave(recorded, calibration, band_for):
     gone = [c.step(Seen(None, None, [], []), 2.0 + 0.1 * n) for n in range(20)]
     assert not any(s.send or s.seen for s in gone)
     assert all(s.goal == last.goal for s in gone)
+
+
+def test_losing_only_the_hand_is_no_reason_to_move(recorded, calibration, band_for):
+    """Your arm stays in view and perfectly still, but the hand isn't found for a while. (The target used to jump from
+    the fingertips to the wrist.)"""
+    c = make(recorded["sessions"][0], calibration, band_cache=band_for(calibration))
+    still = seen_from(next(f for f in recorded["sessions"][0]["frames"] if f["hand_image"]))
+    c.step(still, 0.0, centre=True)
+    c.live = True
+    for n in range(100):
+        before = c.step(still, 0.03 * (n + 1))
+    lost = [c.step(still._replace(hands_image=[], hands_world=[]), 3.03 + 0.03 * n) for n in range(40)]
+    back = [c.step(still, 4.3 + 0.03 * n) for n in range(20)]
+    assert before.send and back[-1].send
+    assert lost[5].send and not lost[15].send and not lost[-1].seen
+    for s in lost + back:
+        assert max(abs(s.goal[j] - before.goal[j]) for j in JOINTS) <= 3
+
+
+def test_lifting_your_arm_does_not_push_the_gripper_into_the_table(arm):
+    """Arm mode, asked for a pose with the gripper below the base."""
+    c = Controller("arm", "right", DEFAULTS, DEFAULTS["ready"], arm.calibration)
+    r = DEFAULTS["ready"]
+    want = arm.calibration.raw({**r, "shoulder_pan": 20, "shoulder_lift": r["shoulder_lift"] - 30,
+                                "elbow_flex": r["elbow_flex"] - 30})
+    assert c.kin.clearance(want) < 0.0
+    for _ in range(200):
+        c.goal = c._off_the_table(step_goal(c.goal, want, 0.03))
+        assert c.kin.clearance(c.goal) >= c.floor
+    assert abs(c.goal["shoulder_pan"] - want["shoulder_pan"]) < 10  # what doesn't lower it goes on
 
 
 def test_does_nothing_before_the_centre_is_set(recorded, calibration, band_for):

@@ -44,7 +44,7 @@ program ask for points past the arm's reach 80% of the time.
 
 `--mode arm` copies your joint angles one by one: swinging your arm turns the base, raising your upper arm lifts the shoulder, and
 so on. `--mode hand` needs only your hand in the picture: left/right and up/down steer, and the distance comes from how large your
-palm looks.
+palm looks. Both know nothing of heights, so joints that would take the gripper below the floor simply wait.
 
 ## What one camera gets wrong
 
@@ -52,6 +52,7 @@ palm looks.
 |---|---|---|
 | Depth is noisy | about 11 mm from picture to picture, against 3 to 4 mm sideways and up | depth gets the most smoothing (One-Euro filter); changes under 6 mm are ignored |
 | Depth flips | the hand is reported pointing back at you | tilt, twist and the fingertip offset keep their last good value |
+| The hand vanishes while the arm stays in view | 123 times in 33 sessions; the target jumped 11 cm, from the fingertips to the wrist | the hand counts as held still for 0.3 s, then the robot holds; the jump is now under 1 cm |
 | Twist glitches | 39 one-frame jumps in one session | a jump over 40° must last 4 pictures and 0.2 s to count; 2 jumps left |
 | Shaky gripper | 5.2 mm of shake in the worst session | 1.9 mm after all of the above, and goals that ease in over 0.12 s |
 
@@ -66,6 +67,11 @@ lies stretched out), the joints move one after another in the order that keeps i
 **Torque.** On 12 V motors the limit is 70% while following. Motors on a 5 V supply keep their full torque: from the masses in the
 robot model, the shoulder needs up to 8.8 kg·cm just to hold the arm up at full reach and 12.8 with 100 g in the gripper, and
 70% of a 7.4 V motor at 5 V is only about 9.6.
+
+**When something is in the way.** The goal sent to a joint is never more than 26° ahead of where the joint is, so it doesn't shoot
+off when it comes free. A joint that far behind for 0.7 s pauses the robot. In normal driving the joints were less than 17° behind
+99.9% of the time. The motors' own overload and heat alarms pause it too, and if a motor has switched itself off, the program
+asks you to support the arm instead of moving it.
 
 **What is written to the motors:** goal positions, torque on/off and the torque limit. All three are forgotten when the power goes
 off. `feetech.py` refuses to write anywhere else.

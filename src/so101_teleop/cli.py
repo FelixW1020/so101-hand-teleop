@@ -31,7 +31,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--sim", action="store_true", help="a drawn robot instead of a real one; needs only the camera")
     p.add_argument("--side", choices=["right", "left"], help="which of your arms to follow (remembered)")
     p.add_argument("--camera", type=int, metavar="N", help="which camera watches you: 0, 1, 2, ... (remembered)")
-    p.add_argument("--port", help="the arm's serial port, if it isn't found by itself")
+    p.add_argument("--port", help="the arm's serial port, if it isn't found by itself (remembered)")
     p.add_argument("--mode", choices=["reach", "arm", "hand"], default="reach",
                    help="reach: the gripper goes where your hand goes (default). arm: copy your joint angles. "
                         "hand: steer with the hand alone")

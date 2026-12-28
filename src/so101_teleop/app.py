@@ -10,21 +10,24 @@ from pathlib import Path
 import cv2
 
 from . import __version__, view
-from .arm import JOINTS, Arm, ArmError, Blocked
+from .arm import JOINTS, STUCK, Arm, ArmError, Blocked
 from .camera import CameraError, next_camera, open_camera
 from .control import MIN_SPAN, Controller, reach_scale, swing_gain
 from .fake_arm import FakeServos
-from .feetech import Bus
+from .feetech import OVERHEATED, OVERLOADED, Bus
 from .kinematics import careful_path
 from .ports import connect
 from .recorder import Recorder
 from .settings import Settings
+from .terminal import ask, tell
 from .tracking import VIEW_H, VIEW_W, Seen, Tracker
 
 NOTE_SECONDS = 5
 SILENT = 1.0        # seconds without an answer from the arm before giving up on it
 LOW_VOLTS = 4.5     # the usual supplies are 5 V (7.4 V motors) and 12 V; below this something is wrong with it
-HOT = 60            # deg C; the motors switch themselves off at 70
+HOT, TOO_HOT = 60, 65  # deg C: a word about it; put the arm away. At 70 the motors switch themselves off
+BLOCKED = 0.7       # seconds a joint may be far behind its goal before the robot pauses
+CHECK_EVERY = 5     # seconds between looks at the motors' temperature and whether they are still on
 
 
 def simulated_arm() -> Arm:
@@ -37,26 +40,34 @@ def get_arm(settings: Settings, port: str | None, sim: bool = False) -> Arm:
         arm = simulated_arm()
         arm.check()
         return arm
-    arm, serial = connect(port or settings.changes.get("port"), settings.changes.get("arm"))
+    arm, serial = connect(port, settings.changes.get("arm"), settings.changes.get("port"))
     try:
         arm.check(settings.calibration)
-    except (ArmError, OSError):
+    except BaseException:
         arm.close()
         raise
-    if serial and serial != settings.changes.get("arm"):
-        settings.set("arm", serial)
+    remember(settings, arm, serial)
     return arm
+
+
+def remember(settings: Settings, arm: Arm, serial: str | None) -> None:
+    """By its board's serial number, or by its port if the board has none."""
+    port = None if serial else arm.name
+    if (serial, port) != (settings.changes.get("arm"), settings.changes.get("port")):
+        settings.set("arm", serial)
+        settings.set("port", port)
+        tell(f"Remembering the arm on {arm.name}. To drive another one, name its port once: --port NAME")
 
 
 def let_go(arm: Arm) -> None:
     """Switch the motors off once someone is holding the arm."""
     try:
-        input("\nThe motors are still holding the arm. Support it with your hand, then press Enter to switch them off... ")
-    except (EOFError, KeyboardInterrupt):
-        print("\nLeft holding. `so101-teleop release` switches the motors off.")
+        ask("\nThe motors are still holding the arm. Support it with your hand, then press Enter to switch them off... ")
+    except (EOFError, KeyboardInterrupt, OSError):  # or nobody is there any more: holding beats dropping
+        tell("\nLeft holding. `so101-teleop release` switches the motors off.")
         return
     arm.release()
-    print("Motors off.")
+    tell("Motors off.")
 
 
 def go(arm: Arm, controller: Controller, raw: dict[str, int]) -> None:
@@ -76,34 +87,95 @@ def put_away(arm: Arm, controller: Controller, settings: Settings) -> None:
     rest = settings.changes.get("rest")
     home = arm.calibration.raw(rest) if rest else arm.home
     try:
-        print("Taking the arm back to where it rested... (Ctrl+C stops it where it is)")
+        off = [j for j, on in arm.read("Torque_Enable").items() if not on]
+        if off:
+            tell(f"\nNot moving the arm back: {', '.join(off)} has no power any more, so it could swing.")
+            return let_go(arm)
+        tell("Taking the arm back to where it rested... (Ctrl+C stops it where it is)")
         arm.full_torque()
         go(arm, controller, home)
         if rest or arm.home_is_safe:
             arm.release()
-            print("Motors off.")
+            tell("Motors off.")
         else:
             let_go(arm)
     except Blocked as e:
-        print(f"\n{e}")
+        tell(f"\n{e}")
         let_go(arm)
     except KeyboardInterrupt:
         let_go(arm)
     except OSError as e:
-        print(f"\nLost contact with the arm ({e}). If its motors still have power, they are holding their last position. "
-              "Support the arm before you unplug its power supply.")
+        tell(f"\nLost contact with the arm ({e}). If its motors still have power, they are holding their last position. "
+             "Support the arm before you unplug its power supply.")
+
+
+class Interrupts:
+    """Ctrl+C, `kill` or a closed terminal must not leave the arm in the air. They stop a slow move, end the session
+    while following, and once the arm is being put away only Ctrl+C still counts."""
+
+    def __init__(self):
+        self.finish = None         # while following: called instead of interrupting
+        self.putting_away = False
+        self.before = {}
+        for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+            if hasattr(signal, name):
+                number = getattr(signal, name)
+                self.before[number] = signal.signal(number, self._arrived)
+
+    def _arrived(self, number, _frame) -> None:
+        if self.finish is not None:
+            self.finish()
+        elif number == signal.SIGINT or not self.putting_away:
+            raise KeyboardInterrupt
+
+    def restore(self) -> None:
+        for number, handler in self.before.items():
+            signal.signal(number, handler)
+
+
+class Watch:
+    """Notices what the camera can't: a joint that is blocked, overloaded, hot, or no longer powered."""
+
+    def __init__(self, arm: Arm, now: float):
+        self.arm, self.behind_since, self.last_check = arm, None, now
+
+    def look(self, goal: dict[str, int], present: dict[str, int], live: bool, now: float) -> tuple[str, str]:
+        """What to do ("", "say", "pause" or "stop") and the words for it."""
+        behind = [j for j in JOINTS if j != "gripper" and abs(goal[j] - present[j]) > STUCK] if live else []
+        if not behind:
+            self.behind_since = None
+        elif self.behind_since is None:
+            self.behind_since = now
+        elif now - self.behind_since > BLOCKED:
+            self.behind_since = None
+            return "pause", f"{', '.join(behind)} can't follow. Clear the way, then SPACE."
+        if live:
+            strained = [j for j in self.arm.alarmed(OVERLOADED | OVERHEATED) if j != "gripper"]  # a firm grip is fine
+            if strained:
+                return "pause", f"{', '.join(strained)} is overloaded. Let it rest (SPACE goes on, Q puts it away)."
+        if now - self.last_check > CHECK_EVERY:
+            self.last_check = now
+            off = [j for j, on in self.arm.read("Torque_Enable").items() if not on]
+            if off:
+                return "stop", f"{', '.join(off)} switched itself off. Support the arm!"
+            heat = self.arm.read("Present_Temperature")
+            for limit, action, words in [(TOO_HOT, "stop", "Too hot, the arm needs a rest"),
+                                         (HOT, "say", "Warm motors, let the arm rest soon")]:
+                if max(heat.values()) >= limit:
+                    return action, f"{words}: " + ", ".join(f"{j} {t} C" for j, t in heat.items() if t >= limit)
+        return "", ""
 
 
 class Session:
     """What the keys change while the window is open."""
 
-    def __init__(self, controller: Controller, settings: Settings):
-        self.c, self.settings = controller, settings
+    def __init__(self, controller: Controller, settings: Settings, eye=None):
+        self.c, self.settings, self.eye = controller, settings, eye
         self.quit = self.centre = self.sweep = self.switch_camera = False
         self.note, self.note_until = "", 0.0
 
     def say(self, words: str) -> None:
-        print(words)
+        tell(words)
         self.note, self.note_until = words, time.perf_counter() + NOTE_SECONDS
 
     def key(self, key: str) -> None:
@@ -165,7 +237,7 @@ class Session:
         small = [words for k, words in [("swing", "left/right"), ("out", "far/near"), ("height", "high/low"),
                                         ("pinch", "pinch")]
                  if k not in swept or swept[k][1] - swept[k][0] < MIN_SPAN[k]]
-        print(f"The base turns {swing_gain(c.mapping, c.range):.1f} deg per degree you swing your arm.")
+        tell(f"The base turns {swing_gain(c.mapping, c.range):.1f} deg per degree you swing your arm.")
         if small:
             self.say(f"Saved, but you moved too little: {', '.join(small)}. Press R to do it again, wider.")
         else:
@@ -177,65 +249,71 @@ def run(settings: Settings, mode: str = "reach", side: str | None = None, camera
         robot_camera: int | None = None, robot_camera_rotate: int = 0) -> None:
     side = side or settings.get("side")
     arm = get_arm(settings, port, sim)
-    eye = tracker = window = recorder = controller = None
-    old_handlers = {}
+    eye = tracker = window = recorder = controller = session = None
+    interrupts = Interrupts()
     try:
         for problem in arm.calibration.problems():
-            print(f"Warning: {problem}. The robot will be off by that much; calibrate it again with LeRobot when you can.")
+            tell(f"Warning: {problem}. The robot will be off by that much; calibrate it again with LeRobot when you can.")
         volts = arm.volts()
-        print(f"Arm: {arm.name}, {volts:.1f} V, calibrated.")
+        tell(f"Arm: {arm.name}, {volts:.1f} V, calibrated.")
         if volts < LOW_VOLTS:
             raise ArmError(f"The motors get only {volts:.1f} V, too little to drive them. Check the arm's power supply: 5 V for "
                            "7.4 V motors, 12 V for 12 V motors.")
-        print("Getting the tracking ready...")
+        tell("Getting the tracking ready...")
         tracker = Tracker(mode, settings.models)
         eye = open_camera(settings.get("camera") if camera is None else camera)
         controller = Controller(mode, side, settings.all, settings.get("ready"), arm.calibration,
-                                swept_range=settings.load_range(mode), band_cache=settings.folder / "reach_band_sim.json" if sim else settings.band)
+                                swept_range=settings.load_range(mode),
+                                band_cache=settings.folder / "reach_band_sim.json" if sim else settings.band)
 
         if not sim:
-            print("\nNext the arm lifts itself slowly to its ready pose: gripper about 25 cm in front of the base and "
-                  "18 cm up.\nClear the space around it, and keep its power switch within reach.")
+            tell("\nNext the arm lifts itself slowly to its ready pose: gripper about 25 cm in front of the base and "
+                 "18 cm up.\nClear the space around it, and keep its power switch within reach.")
             if not yes:
-                input("Press Enter to move it, or Ctrl+C to stop here... ")
+                ask("Press Enter to move it, or Ctrl+C to stop here... ")
         arm.power_on()
         try:
             go(arm, controller, controller.ready)
         except Blocked as e:
-            print(f"\n{e}")
+            tell(f"\n{e}")
             raise SystemExit(1) from e  # by way of put_away
         controller.goal = arm.read()
 
         window = view.Window()
-        session = Session(controller, settings)
-        for name in ("SIGINT", "SIGTERM", "SIGHUP"):  # Ctrl+C or a closed terminal: finish properly
-            if hasattr(signal, name):
-                number = getattr(signal, name)
-                old_handlers[number] = signal.signal(number, lambda *_: setattr(session, "quit", True))
+        session = Session(controller, settings, eye)
         if record is not None:
             recorder = Recorder(record, {"version": __version__, "mode": mode, "side": side, "mapping": settings.all,
                                          "ready": controller.ready, "range": controller.range, "robot": not sim,
                                          "calibration": arm.calibration.to_dict()}, robot_camera, robot_camera_rotate)
-        print("\nThe window tells you what to do. Click it once so it gets your key presses.")
-        eye = _loop(arm, controller, session, eye, tracker, window, recorder, settings, sim)
+        tell("\nThe window tells you what to do. Click it once so it gets your key presses.")
+        interrupts.finish = lambda: setattr(session, "quit", True)
+        _loop(arm, controller, session, tracker, window, recorder, settings, sim)
+        window.close()
     finally:
-        for number, handler in old_handlers.items():
-            signal.signal(number, handler)
-        for thing in (recorder, eye, tracker, window):
-            if thing is not None:
-                thing.close()
-        if controller is not None:
-            put_away(arm, controller, settings)
-        arm.close()
+        # The arm comes first. Whatever else goes wrong here must not keep it in the air.
+        interrupts.putting_away, interrupts.finish = True, None
+        try:
+            if controller is not None:
+                put_away(arm, controller, settings)
+        finally:
+            for thing in (window, recorder, session.eye if session else eye, tracker):
+                try:
+                    if thing is not None:
+                        thing.close()
+                except Exception as e:  # noqa: BLE001
+                    tell(f"(While closing: {e})")
+            arm.close()
+            interrupts.restore()
 
 
-def _loop(arm, controller, session, eye, tracker, window, recorder, settings, sim):
-    start = heard = time.perf_counter()
-    present = arm.read()
-    rate, frames, rate_from, hot_check = 0.0, 0, start, start
+def _loop(arm, controller, session, tracker, window, recorder, settings, sim):
+    start = time.perf_counter()
+    present, silent_since = arm.read(), None
+    watch = Watch(arm, start)
+    rate, frames, rate_from = 0.0, 0, start
     step = seen = picture = None
     while not session.quit and not window.closed:
-        newest = eye.newest()
+        newest = session.eye.newest()
         now = time.perf_counter() - start
         if newest is not None:
             picture = newest
@@ -250,15 +328,19 @@ def _loop(arm, controller, session, eye, tracker, window, recorder, settings, si
         # ---- the arm ----
         try:
             if newest is not None and step.send:
-                arm.follow(step.goal)
-            present, heard = arm.read(retries=0), time.perf_counter()
-            if heard - hot_check > 5:
-                hot_check = heard
-                hot = {j: t for j, t in arm.read("Present_Temperature").items() if t >= HOT}
-                if hot:
-                    session.say("Warm motors, let the arm rest soon: " + ", ".join(f"{j} {t} C" for j, t in hot.items()))
+                arm.follow(step.goal, present)
+            present, silent_since = arm.read(retries=0), None
+            action, words = watch.look(controller.goal, present, controller.live, time.perf_counter())
+            if action in ("pause", "stop"):
+                controller.pause_at(present)
+                arm.hold(present, controller.goal["gripper"])
+            if action:
+                session.say(words)
+            if action == "stop":
+                return
         except OSError as e:  # one garbled answer is nothing; silence is
-            if time.perf_counter() - heard > SILENT:
+            silent_since = silent_since or time.perf_counter()
+            if time.perf_counter() - silent_since > SILENT:
                 raise ArmError(f"The arm stopped answering ({e}). Check its USB cable and power supply.") from e
         # ---- the sweep ----
         if session.sweep:
@@ -270,7 +352,7 @@ def _loop(arm, controller, session, eye, tracker, window, recorder, settings, si
             session.sweep_result(swept)
         if session.switch_camera:
             session.switch_camera, controller.live = False, False
-            eye = _switch(eye, session, settings)
+            _switch(session, settings)
             newest = None
         # ---- the window ----
         if picture is None:
@@ -292,26 +374,26 @@ def _loop(arm, controller, session, eye, tracker, window, recorder, settings, si
         key = window.show(canvas)
         if key:
             session.key(key)
-    return eye
 
 
-def _switch(eye, session: Session, settings: Settings):
-    index = eye.index
-    eye.close()
+def _switch(session: Session, settings: Settings) -> None:
+    index = session.eye.index
+    session.eye.close()
     other = next_camera(index)
     if other is None:
         session.say("No other camera found.")
-        return open_camera(index)
+        session.eye = open_camera(index)
+        return
+    session.eye = other
     settings.set("camera", other.index)
     session.say(f"Now using camera {other.index}.")
-    return other
 
 
 def main_errors(action) -> None:
     """Run it; known problems end with their explanation instead of a stack trace."""
     try:
         action()
-    except (ArmError, CameraError, RuntimeError, ValueError) as e:
+    except (ArmError, CameraError, RuntimeError, ValueError, OSError) as e:
         sys.exit(f"\n{e}")
     except KeyboardInterrupt:
         sys.exit("\nStopped.")

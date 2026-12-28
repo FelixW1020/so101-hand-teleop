@@ -21,9 +21,9 @@ from .kinematics import ARM, SO101, reach_band
 from .tracking import AngleGate, Seen, add_reach, make_filters, measure, steady
 
 RANGE_SECONDS = 10
-ANGLES = {"pan", "twist", "roll", "swing"}            # wrap around at +-180            # wrap around at +-180
-MIRRORED = {"x", "pan", "twist", "roll"}     # left/right features: the m key flips them     # left/right measurements: the mirror setting flips them
-ABSOLUTE = {"pinch", "flex"}                 # used as they are, not as offsets from the centre pose                 # used as they are, not as offsets from the centre pose
+ANGLES = {"pan", "twist", "roll", "swing"}   # wrap around at +-180
+MIRRORED = {"x", "pan", "twist", "roll"}     # left/right measurements: the mirror setting flips them
+ABSOLUTE = {"pinch", "flex"}                 # used as they are, not as offsets from the centre pose
 
 # Fastest a goal may move, raw units per second (11.4 raw = 1 deg): ~50 deg/s for the arm.
 MAX_SPEED = {"shoulder_pan": 570, "shoulder_lift": 570, "elbow_flex": 570, "wrist_flex": 680,
@@ -317,6 +317,7 @@ class Controller:
         for k in ("closed", "open"):  # % of the gripper's travel -> raw
             m["gripper"][k] = round(grip.low + (grip.high - grip.low) * m["gripper"][k] / 100)
         self.bounds = joint_bounds(m, self.ready, self.calibration)
+        self.floor = mapping["reach"]["floor"]
 
     # ---- what the keys do ----
     def set_centre(self) -> bool:
@@ -344,17 +345,31 @@ class Controller:
         self.range = fit_range(self.sweep)
         return self.range
 
+    def pause_at(self, present: dict[str, int]) -> None:
+        """Stop following and go on from where the arm really is. The gripper keeps its grip."""
+        self.live = False
+        self.goal = {**present, "gripper": self.goal["gripper"]}
+
     # ---- one picture ----
     def step(self, seen: Seen, now: float, centre: bool = False) -> Step:
         """centre: take the pose in this very picture as the centre pose (the c key)."""
         raw, hand = measure(seen, self.mode, self.side)
         f = d = want = None
+        if self.mode == "reach" and raw is not None and hand is None:
+            # Your arm is in view but your hand isn't, and the target is your fingertips. For a moment take the hand to
+            # be held as it was; after that you count as gone. (Following the wrist instead made the gripper jump 11 cm,
+            # mostly down, and it happened 123 times in 33 sessions.)
+            raw = {**self.last_good, **raw} if now - self.last_seen < LOST_AFTER else None
+        elif raw is not None:
+            self.last_seen = now
         if raw is not None:
             raw = steady(raw, self.last_good, self.roll_gate, now)
+            if self.mode == "reach" and "gx" not in raw:  # never yet saw clearly where the fingertips are
+                raw = None
+        if raw is not None:
             f = {k: self.filters[k](v, now) for k, v in raw.items()}
             if self.mode == "reach":
                 f = add_reach(f)
-            self.last_seen = now
         self.measured = f
         if centre:
             self.set_centre()
@@ -374,6 +389,22 @@ class Controller:
         send = want is not None and self.live and in_view
         if send:
             dt = min(0.2, now - self.last_sent) if self.last_sent is not None else 0.05
-            self.goal = step_goal(self.goal, want, dt)
+            goal = step_goal(self.goal, want, dt)
+            self.goal = goal if self.mode == "reach" else self._off_the_table(goal)
         self.last_sent = now if send else None
         return Step(f, d, hand, in_view, want, dict(self.goal), send, self.target)
+
+    def _off_the_table(self, goal: dict[str, int]) -> dict[str, int]:
+        """The arm and hand modes copy angles and know nothing of heights. Joints that would take the gripper below the
+        floor wait; the others go on."""
+        if self.kin.clearance(goal) >= self.floor:
+            return goal
+        waiting = ["shoulder_lift", "elbow_flex", "wrist_flex"]
+        out = {**goal, **{j: self.goal[j] for j in waiting}}
+        height = self.kin.clearance(out)
+        for j in waiting * 2:  # twice: one joint going up can make room for another going down
+            new = {**out, j: goal[j]}
+            h = self.kin.clearance(new)
+            if h >= min(self.floor, height):
+                out, height = new, h
+        return out
