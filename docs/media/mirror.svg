@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" role="img" aria-labelledby="t d" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">Mirror off and on</title>
+  <desc id="d">With mirror off, for a robot facing the same way as you, your right is its right. With mirror on, for a robot that faces you, it moves to the same side as your hand, like a reflection.</desc>
+  <defs>
+    <marker id="blue" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="4.2" markerHeight="4.2" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#1D4FA3"/></marker>
+    <marker id="soft" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="4.2" markerHeight="4.2" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#5B6B78"/></marker>
+  </defs>
+  <rect width="900" height="470" rx="16" fill="#F4F6F9"/>
+  <rect x="20" y="20" width="420" height="430" rx="12" fill="#FFFFFF" stroke="#DCE2E8"/>
+  <text x="40" y="56" font-size="20" fill="#22303A" font-weight="700" text-anchor="start">Mirror off</text>
+  <text x="40" y="81" font-size="17" fill="#5B6B78" font-weight="400" text-anchor="start">the robot faces the same way as you</text>
+  <rect x="460" y="20" width="420" height="430" rx="12" fill="#FFFFFF" stroke="#DCE2E8"/>
+  <text x="480" y="56" font-size="20" fill="#22303A" font-weight="700" text-anchor="start">Mirror on (press M)</text>
+  <text x="480" y="81" font-size="17" fill="#5B6B78" font-weight="400" text-anchor="start">the robot faces you</text>
+  <ellipse cx="130" cy="380" rx="62" ry="24" fill="#3E768C"/>
+  <polyline points="182,376 204,332 190,298" fill="none" stroke="#3E768C" stroke-width="23" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="190" cy="276" r="13" fill="#E0B896" />
+  <circle cx="130" cy="377" r="27" fill="#80583E" />
+  <path d="M212 276L262 276" fill="none" stroke="#1D4FA3" stroke-width="4" stroke-linecap="round" marker-end="url(#blue)"/>
+  <text x="130" y="432" font-size="16" fill="#5B6B78" font-weight="400" text-anchor="middle">you</text>
+  <g opacity="0.28">
+  <polyline points="340,380 340,322" fill="none" stroke="#F5A528" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" />
+  <polyline points="336,318 330,288" fill="none" stroke="#22282D" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+  <polyline points="344,318 350,288" fill="none" stroke="#22282D" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="340" cy="380" r="20" fill="#3E4246" />
+  <circle cx="340" cy="380" r="8" fill="#22282D" />
+  </g>
+  <g>
+  <polyline points="340,380 367.2,328.8" fill="none" stroke="#F5A528" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" />
+  <polyline points="365.6,323.4 374.4,294.1" fill="none" stroke="#22282D" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+  <polyline points="372.6,327.1 392,303.5" fill="none" stroke="#22282D" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="340" cy="380" r="20" fill="#3E4246" />
+  <circle cx="340" cy="380" r="8" fill="#22282D" />
+  </g>
+  <path d="M346 262Q376 264 398 286" fill="none" stroke="#1D4FA3" stroke-width="4" stroke-linecap="round" marker-end="url(#blue)"/>
+  <text x="340" y="432" font-size="16" fill="#5B6B78" font-weight="400" text-anchor="middle">robot</text>
+  <text x="230" y="226" font-size="17" fill="#1D4FA3" font-weight="700" text-anchor="middle">both to the right</text>
+  <ellipse cx="620" cy="380" rx="62" ry="24" fill="#3E768C"/>
+  <polyline points="672,376 694,332 680,298" fill="none" stroke="#3E768C" stroke-width="23" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="680" cy="276" r="13" fill="#E0B896" />
+  <circle cx="620" cy="377" r="27" fill="#80583E" />
+  <path d="M702 276L752 276" fill="none" stroke="#1D4FA3" stroke-width="4" stroke-linecap="round" marker-end="url(#blue)"/>
+  <text x="620" y="432" font-size="16" fill="#5B6B78" font-weight="400" text-anchor="middle">you</text>
+  <g opacity="0.28">
+  <polyline points="670,132 670,190" fill="none" stroke="#F5A528" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" />
+  <polyline points="674,194 680,224" fill="none" stroke="#22282D" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+  <polyline points="666,194 660,224" fill="none" stroke="#22282D" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="670" cy="132" r="20" fill="#3E4246" />
+  <circle cx="670" cy="132" r="8" fill="#22282D" />
+  </g>
+  <g>
+  <polyline points="670,132 697.2,183.2" fill="none" stroke="#F5A528" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" />
+  <polyline points="702.6,184.9 722,208.5" fill="none" stroke="#22282D" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+  <polyline points="695.6,188.6 704.4,217.9" fill="none" stroke="#22282D" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="670" cy="132" r="20" fill="#3E4246" />
+  <circle cx="670" cy="132" r="8" fill="#22282D" />
+  </g>
+  <path d="M682 238Q712 232 734 208" fill="none" stroke="#1D4FA3" stroke-width="4" stroke-linecap="round" marker-end="url(#blue)"/>
+  <text x="616" y="138" font-size="16" fill="#5B6B78" font-weight="400" text-anchor="end">robot</text>
+  <text x="866" y="412" font-size="17" fill="#1D4FA3" font-weight="700" text-anchor="end">both to the same side,</text>
+  <text x="866" y="435" font-size="17" fill="#1D4FA3" font-weight="700" text-anchor="end">like your reflection</text>
+</svg>

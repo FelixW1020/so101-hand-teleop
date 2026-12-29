@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 520" role="img" aria-labelledby="t d" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">A safe table, seen from above</title>
+  <desc id="d">Base clamped to the table, 50 cm around it clear, the power switch by your free hand, the camera in front of you, and you outside the circle.</desc>
+  <defs>
+    <marker id="blue" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="4.2" markerHeight="4.2" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#1D4FA3"/></marker>
+    <marker id="soft" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="4.2" markerHeight="4.2" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#5B6B78"/></marker>
+  </defs>
+  <rect width="900" height="520" rx="16" fill="#F4F6F9"/>
+  <rect x="60" y="120" width="780" height="256" rx="10" fill="#E3CDB2" stroke="#CFAE8A" stroke-width="2"/>
+  <circle cx="640" cy="330" r="160" fill="#D23636" fill-opacity="0.09" stroke="#D23636" stroke-width="3" stroke-dasharray="10 8"/>
+  <rect x="624" y="314" width="32" height="38.4" rx="4" fill="#3E4246" />
+  <polyline points="640,330 640,275.6" fill="none" stroke="#F5A528" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" />
+  <polyline points="636,269.2 631,243.6" fill="none" stroke="#22282D" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+  <polyline points="644,269.2 649,243.6" fill="none" stroke="#22282D" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="640" cy="330" r="10" fill="#22282D" />
+  <rect x="614.4" y="349.2" width="51.2" height="9.6" rx="3" fill="#6B7680" />
+  <path d="M112 322V346Q112 358 124 358H600" fill="none" stroke="#5B6B78" stroke-width="3" stroke-dasharray="1 7" stroke-linecap="round"/>
+  <path d="M230 190L80 470H380z" fill="#1D4FA3" fill-opacity="0.08"/>
+  <rect x="176" y="188" width="108" height="8" rx="3" fill="#4A545C" />
+  <rect x="176" y="196" width="108" height="66" rx="6" fill="#AEB8C0" />
+  <rect x="186" y="206" width="88" height="30" rx="3" fill="#88949E" />
+  <circle cx="230" cy="192" r="5" fill="#1D4FA3" />
+  <ellipse cx="230" cy="476" rx="76" ry="30" fill="#3E768C"/>
+  <polyline points="294,470 322,410 296,346" fill="none" stroke="#3E768C" stroke-width="28" stroke-linecap="round" stroke-linejoin="round" />
+  <polyline points="296,346 290,326" fill="none" stroke="#E0B896" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="288" cy="318" r="13" fill="#E0B896" />
+  <polyline points="166,470 146,420 180,370" fill="none" stroke="#3E768C" stroke-width="28" stroke-linecap="round" stroke-linejoin="round" />
+  <polyline points="180,370 202,282" fill="none" stroke="#3E768C" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="204" cy="268" r="12" fill="#E0B896" />
+  <circle cx="230" cy="466" r="34" fill="#80583E" />
+  <rect x="82" y="296" width="60" height="26" rx="6" fill="#FFFFFF" stroke="#22303A" stroke-width="2"/>
+  <rect x="90" y="302" width="22" height="14" rx="3" fill="#D23636" />
+  <circle cx="682" cy="354" r="15" fill="#1D4FA3" />
+  <text x="682" y="360" font-size="17" fill="#FFFFFF" font-weight="700" text-anchor="middle">1</text>
+  <circle cx="752" cy="218" r="15" fill="#1D4FA3" />
+  <text x="752" y="224" font-size="17" fill="#FFFFFF" font-weight="700" text-anchor="middle">2</text>
+  <circle cx="112" cy="276" r="15" fill="#1D4FA3" />
+  <text x="112" y="282" font-size="17" fill="#FFFFFF" font-weight="700" text-anchor="middle">3</text>
+  <circle cx="258" cy="176" r="15" fill="#1D4FA3" />
+  <text x="258" y="182" font-size="17" fill="#FFFFFF" font-weight="700" text-anchor="middle">4</text>
+  <circle cx="334" cy="488" r="15" fill="#1D4FA3" />
+  <text x="334" y="494" font-size="17" fill="#FFFFFF" font-weight="700" text-anchor="middle">5</text>
+  <text x="640" y="64" font-size="18" fill="#D23636" font-weight="700" text-anchor="middle">nothing inside this circle:</text>
+  <text x="640" y="88" font-size="18" fill="#D23636" font-weight="700" text-anchor="middle">50 cm around the base</text>
+  <text x="30" y="46" font-size="20" fill="#22303A" font-weight="700" text-anchor="start">Seen from above</text>
+  <text x="640" y="422" font-size="17" fill="#22303A" font-weight="400" text-anchor="middle">clamped base</text>
+  <text x="66" y="250" font-size="17" fill="#22303A" font-weight="400" text-anchor="start">power switch</text>
+  <text x="280" y="182" font-size="17" fill="#22303A" font-weight="400" text-anchor="start">camera</text>
+  <text x="356" y="494" font-size="17" fill="#22303A" font-weight="400" text-anchor="start">you</text>
+</svg>

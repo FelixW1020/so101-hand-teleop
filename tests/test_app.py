@@ -1,4 +1,4 @@
-"""The whole program on the emulated arm: real tracking on a photograph, a stand-in camera and window."""
+"""The whole program on the emulated arm: real tracking on a picture of a drawn person, a stand-in camera and window."""
 
 import errno
 import json
@@ -34,7 +34,7 @@ def models(tmp_path_factory):
 
 
 class StillCamera:
-    """A camera that always sees the same person."""
+    """A camera that always sees the same (drawn) person."""
 
     index = 0
 

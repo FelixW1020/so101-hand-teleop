@@ -3,7 +3,11 @@
 The camera on your computer watches your arm, and the robot puts its gripper where your fingertips are. Pinch to close the
 gripper. No leader arm, no depth camera, no gloves.
 
-![Left: the laptop's camera with the tracking drawn on. Right: the robot picking up a cube at the same moment](docs/media/pick.gif)
+![The program's window: on the left a drawn person moves an arm, lowers the hand, pinches and lifts; on the right the robot follows](docs/media/demo.gif)
+
+*The program's own window, replaying the tracked arm and hand of a recorded cube pick at real speed. The person is drawn.*
+
+**New to this? [Your first drive](docs/first-drive.md)** takes you from a drawn robot to picking something up, one step at a time.
 
 You need:
 
@@ -30,19 +34,25 @@ different OpenCV that can't open windows.)
 The arm is found by itself and remembered. If a leader arm is plugged in too, you're asked to move the one you want to drive.
 To change arms later, name the other one's port once: `so101-teleop --port NAME`.
 
-**Before the arm moves:** clamp it down, clear the space around it, and keep its power switch within reach. It asks first,
-then lifts itself slowly to its ready pose.
+**Before the arm moves:** clamp it down, clear 50 cm around its base, and keep its power switch within reach. It asks first, then
+lifts itself slowly to its ready pose. [How to set up the table](docs/first-drive.md#2-set-up-the-table)
 
 ## Driving
 
 Sit back far enough that your shoulder, elbow and hand are all in the picture. Click the window once, then follow the bar at
 the top:
 
+![C: hold a comfortable pose. R: sweep your reach for ten seconds. SPACE: start following, or pause. Q: finish](docs/media/first-drive.svg)
+
 1. **C** while you hold a comfortable pose, hand in front of you. That pose now means "the robot's ready pose".
 2. **R**, then for 10 seconds move as far as is comfortable: far, near, left, right, high, low. Pinch shut and open wide. Your
    reach is now fitted to the robot's. It's remembered, so you do this once.
-3. **SPACE** to start following you, and to pause.
+3. **SPACE** to start following you, and to pause. When it starts, the robot first glides to where your hand is.
 4. **Q** to finish. The arm goes back to where it rested and switches its motors off.
+
+How you move it:
+
+![Moving your hand moves the gripper the same way. Pointing your hand down or up tilts it. Twisting your forearm turns it. Pinching closes it](docs/media/moves.svg)
 
 | Key | What it does |
 |---|---|
@@ -52,15 +62,6 @@ the top:
 | **V** | Use the next camera |
 
 Everything you change is remembered in `~/.so101-teleop/settings.json`.
-
-How you move it:
-
-| You | Robot |
-|---|---|
-| move your hand | the gripper goes the same way |
-| point your hand down or up | the gripper tilts |
-| twist your forearm | the wrist turns |
-| pinch thumb and index finger | the gripper closes |
 
 To follow your left arm, start it with `--side left`.
 
@@ -76,7 +77,8 @@ Do `set-floor` if your arm stands on a riser, or can't get low enough to pick th
 ## Safety
 
 - Nothing moves until you say so, and it starts paused.
-- The arm moves at about 50° per second at most, and stays 5° clear of its end stops and above the table.
+- No joint turns faster than 60° per second (most 50°), and they stay 5° clear of their end stops. The gripper stays above the
+  table.
 - If the camera loses you for 0.3 s, the robot holds still.
 - If a joint is blocked or overloaded, the robot stops following and tells you. If a motor reaches 65 °C, the arm puts itself
   away.
@@ -90,7 +92,8 @@ anything looks wrong.
 
 ## Recording
 
-`so101-teleop --record` saves a video of the window and a log of every camera picture. `--robot-camera 1` films the robot with
+`so101-teleop --record` saves a video of the window and a log of what was tracked in every picture. The video shows you; it stays
+on your computer. `--robot-camera 1` films the robot with
 a second camera alongside. `so101-teleop replay` runs a recorded session through your current settings, without the robot, and
 reports how steady and how late the gripper was. That's how the smoothing was tuned.
 
@@ -116,9 +119,10 @@ If you try it on one of those, I'd like to hear how it went.
 
 ## More
 
+- [Your first drive](docs/first-drive.md): the table, the window, the first moves and exercises
 - [How it works](docs/how-it-works.md): the mapping, what one camera gets wrong, and every setting
 - [Notebook](NOTEBOOK.md): what was tried, in order, and what failed
-- [Write-up with all the videos](https://felixwang.cv/#handteleop)
+- [Write-up](https://felixwang.cv/#handteleop) on my website
 
 To work on the code:
 

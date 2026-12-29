@@ -44,4 +44,7 @@ the robot.
   hands up) could be followed by the wrong one. The hand model reports left/right, so both hands are kept and yours is picked.
 - **First run is more forgiving:** if the saved camera doesn't work, the others are tried before giving up; two recordings in the
   same second no longer collide; silencing MediaPipe's log can't crash a terminal with no stderr.
+- **The docs show drawings instead of videos.** `docs/media/make.py` draws a person around the arm and hand points of a recorded cube
+  pick and puts them in the program's real window. The same drawing replaced the photo the tests used, so the tracker has to
+  recognise it. The first version was found in only 11 of 17 pictures. With shoulders 8% narrower it's found in all 17.
 - **Still to do:** move a real arm with the new driver, and hear from someone with a 5 V arm, Windows or Linux.

@@ -1,20 +1,24 @@
 # How it works
 
+```mermaid
+flowchart LR
+    A["Webcam"] --> B["MediaPipe<br/>finds arm and hand"]
+    B --> C["Measurements<br/>tracking.py"]
+    C --> D["Your reach fitted<br/>to the robot's<br/>control.py"]
+    D --> E["Inverse kinematics<br/>kinematics.py"]
+    E --> F["Eased, speed-limited<br/>goals<br/>control.py"]
+    F --> G["Motors<br/>arm.py, feetech.py"]
 ```
-webcam -> MediaPipe -> measurements -> your reach fitted to the robot's -> inverse kinematics -> eased, speed-limited goals -> motors
-          tracking.py                  control.py                         kinematics.py          control.py                  arm.py, feetech.py
-```
-
-![A session redrawn from its log: your arm and hand on the left, the robot on the right](media/cartoon.gif)
-
-*Redrawn from a session's log, not filmed. Left: the shoulder, elbow, wrist and hand as the camera saw them. Right: the robot,
-from its measured joint positions. The red x is where the fingertips map to.*
 
 ## Reach mode: the gripper goes where your hand goes
 
 This is the default. Copying joint angles leaves gaps, because your arm and the SO-101 are built differently: your shoulder swings
 three ways and the robot's base only turns, your arm is about twice as long, and your hand comes down onto things at another
 angle. So it copies what matters for picking something up, which is where your hand is.
+
+![You and the robot, each from the side and from above. Out and height are measured from your shoulder and from the robot's base; your swing becomes the base's turn](media/reach.svg)
+
+*The red dot is your fingertips on the left, and the gripper's tips on the right. The green area is to scale.*
 
 1. **Find your fingertips.** MediaPipe's pose model gives your wrist's 3D position from your shoulder. Its hand model adds the
    offset from your wrist to the point between thumb and index fingertip, the human version of the jaw tips. Following the wrist
