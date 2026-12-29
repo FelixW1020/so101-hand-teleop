@@ -1,14 +1,6 @@
 # How it works
 
-```mermaid
-flowchart LR
-    A["Webcam"] --> B["MediaPipe<br/>finds arm and hand"]
-    B --> C["Measurements<br/>tracking.py"]
-    C --> D["Your reach fitted<br/>to the robot's<br/>control.py"]
-    D --> E["Inverse kinematics<br/>kinematics.py"]
-    E --> F["Eased, speed-limited<br/>goals<br/>control.py"]
-    F --> G["Motors<br/>arm.py, feetech.py"]
-```
+![Six steps: webcam, tracking of arm and hand, fitting your reach to the robot's, joint angles by inverse kinematics, smoothing, motors](media/pipeline.svg)
 
 ## Reach mode: the gripper goes where your hand goes
 
