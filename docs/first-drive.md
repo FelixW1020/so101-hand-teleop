@@ -9,7 +9,7 @@ Six steps, from trying it without a robot to putting something in a bowl. Go on 
 5. [Practise](#5-practise)
 6. [Know what's normal](#6-know-whats-normal)
 
-You need the program installed; the [README](../README.md#start) shows how.
+You need the program installed; the [README](../README.md#try-it-without-a-robot) shows how.
 
 ## 1. Try it without the arm
 

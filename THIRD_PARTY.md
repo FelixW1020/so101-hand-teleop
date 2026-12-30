@@ -5,6 +5,9 @@
 from TheRobotStudio's SO-ARM100 project, licensed under the
 [Apache License 2.0](https://github.com/TheRobotStudio/SO-ARM100/blob/main/LICENSE).
 
+**SO-101 parts in the animation.** `docs/media/explainer-dark.webp` and `explainer-light.webp` show the arm's printed parts, drawn from
+the STL files of the same project, under the same licence.
+
 **Tracking models.** The hand and pose models are not part of this repository. They are downloaded from Google's
 [MediaPipe](https://ai.google.dev/edge/mediapipe/solutions/guide) the first time you run the program.
 

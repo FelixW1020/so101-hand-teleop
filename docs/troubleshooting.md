@@ -86,6 +86,9 @@ light (many webcams slow down in the dark). About a third of a second behind you
 
 ## Installing
 
+**With pip instead of uv**
+`pip install` the address from the README into a Python 3.10+ environment of its own.
+
 **"OpenCV can't open a window here"**
 The environment also has `opencv-python-headless`, which LeRobot installs. Install this program on its own with `uv tool install`.
 

@@ -2,16 +2,14 @@
 the arm and hand points of a recorded cube pick (tests/data/sessions.json.gz). The window is the program's own, and the
 robot in it goes where the program's controller sends it for those points.
 
-    uv run python docs/media/make.py            needs ffmpeg for the GIF
+    uv run python docs/media/make.py
 """
 
 from __future__ import annotations
 
 import gzip
 import json
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import cv2
@@ -157,21 +155,9 @@ def label(img, number: int, at: tuple[int, int]) -> None:
     cv2.putText(img, str(number), (at[0] - w // 2, at[1] + h // 2), cv2.FONT_HERSHEY_DUPLEX, 0.8, (255, 255, 255), 2, cv2.LINE_AA)
 
 
-def gif(pictures: list[np.ndarray], path: Path, rate: float, width: int) -> None:
-    with tempfile.TemporaryDirectory() as folder:
-        for i, p in enumerate(pictures):
-            cv2.imwrite(f"{folder}/{i:04d}.png", p)
-        look = f"scale={width}:-1:flags=area,split[a][b];[a]palettegen=max_colors=96:stats_mode=full[p];[b][p]paletteuse=dither=none"
-        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-framerate", str(rate), "-i", f"{folder}/%04d.png",
-                        "-filter_complex", look, str(path)], check=True)
-
-
 def main() -> None:
     pick = list(cube_pick())
     nearest = lambda t: min(pick, key=lambda p: abs(p[0] - t))  # noqa: E731
-
-    # the moving picture at the top of the README, at real speed
-    gif([nearest(t)[2] for t in np.arange(17.8, 35.6, 1 / 12.5)], HERE / "demo.gif", 12.5, 900)
 
     # the window with numbers on it
     window = nearest(24.0)[2]
